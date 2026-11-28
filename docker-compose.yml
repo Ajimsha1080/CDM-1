@@ -14,6 +14,8 @@ services:
       - CDM_METER_DB=/data/api_usage_meter.sqlite
       - CDM_MEMORY_DB=/data/cognitive_memory.db
       - CDM_AGENT_DB=/data/agent_runs.sqlite
+      - CDM_HMAC_SECRET=${CDM_HMAC_SECRET:?CDM_HMAC_SECRET must be set (>=32 bytes)}
+      - CDM_BOOTSTRAP_API_KEY_HASH=${CDM_BOOTSTRAP_API_KEY_HASH:-}
       - PORT=8000
     volumes:
       - cdm_data:/data

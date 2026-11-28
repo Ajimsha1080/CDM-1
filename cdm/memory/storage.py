@@ -82,37 +82,98 @@ class SQLiteMemoryStorage(BaseMemoryStorage):
 
     def _init_db(self) -> None:
         conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
         try:
             with conn:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS episodic_memory (
-                        record_id TEXT PRIMARY KEY,
+                        record_id TEXT NOT NULL,
                         tenant_id TEXT NOT NULL,
                         created_at REAL NOT NULL,
                         ttl_seconds INTEGER,
                         vector_json TEXT,
                         payload_json TEXT NOT NULL,
-                        verified_outcome_json TEXT
+                        verified_outcome_json TEXT,
+                        PRIMARY KEY (tenant_id, record_id)
                     )
                 """)
+                ep_cols = conn.execute("PRAGMA table_info(episodic_memory);").fetchall()
+                if [c["name"] for c in ep_cols if c["pk"] > 0] == ["record_id"]:
+                    conn.execute("""
+                        CREATE TABLE episodic_memory_new (
+                            record_id TEXT NOT NULL,
+                            tenant_id TEXT NOT NULL,
+                            created_at REAL NOT NULL,
+                            ttl_seconds INTEGER,
+                            vector_json TEXT,
+                            payload_json TEXT NOT NULL,
+                            verified_outcome_json TEXT,
+                            PRIMARY KEY (tenant_id, record_id)
+                        )
+                    """)
+                    conn.execute("""
+                        INSERT OR IGNORE INTO episodic_memory_new
+                        SELECT record_id, tenant_id, created_at, ttl_seconds, vector_json, payload_json, verified_outcome_json
+                        FROM episodic_memory
+                    """)
+                    conn.execute("DROP TABLE episodic_memory")
+                    conn.execute("ALTER TABLE episodic_memory_new RENAME TO episodic_memory")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_episodic_tenant ON episodic_memory (tenant_id)")
+
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS semantic_rules (
-                        rule_id TEXT PRIMARY KEY,
+                        rule_id TEXT NOT NULL,
                         tenant_id TEXT NOT NULL,
                         domain TEXT NOT NULL,
-                        rule_json TEXT NOT NULL
+                        rule_json TEXT NOT NULL,
+                        PRIMARY KEY (tenant_id, rule_id)
                     )
                 """)
+                sr_cols = conn.execute("PRAGMA table_info(semantic_rules);").fetchall()
+                if [c["name"] for c in sr_cols if c["pk"] > 0] == ["rule_id"]:
+                    conn.execute("""
+                        CREATE TABLE semantic_rules_new (
+                            rule_id TEXT NOT NULL,
+                            tenant_id TEXT NOT NULL,
+                            domain TEXT NOT NULL,
+                            rule_json TEXT NOT NULL,
+                            PRIMARY KEY (tenant_id, rule_id)
+                        )
+                    """)
+                    conn.execute("""
+                        INSERT OR IGNORE INTO semantic_rules_new
+                        SELECT rule_id, tenant_id, domain, rule_json FROM semantic_rules
+                    """)
+                    conn.execute("DROP TABLE semantic_rules")
+                    conn.execute("ALTER TABLE semantic_rules_new RENAME TO semantic_rules")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_rules_tenant_domain ON semantic_rules (tenant_id, domain)")
+
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS procedural_memory (
-                        procedure_id TEXT PRIMARY KEY,
+                        procedure_id TEXT NOT NULL,
                         tenant_id TEXT NOT NULL,
                         domain TEXT NOT NULL,
-                        procedure_json TEXT NOT NULL
+                        procedure_json TEXT NOT NULL,
+                        PRIMARY KEY (tenant_id, procedure_id)
                     )
                 """)
+                pm_cols = conn.execute("PRAGMA table_info(procedural_memory);").fetchall()
+                if [c["name"] for c in pm_cols if c["pk"] > 0] == ["procedure_id"]:
+                    conn.execute("""
+                        CREATE TABLE procedural_memory_new (
+                            procedure_id TEXT NOT NULL,
+                            tenant_id TEXT NOT NULL,
+                            domain TEXT NOT NULL,
+                            procedure_json TEXT NOT NULL,
+                            PRIMARY KEY (tenant_id, procedure_id)
+                        )
+                    """)
+                    conn.execute("""
+                        INSERT OR IGNORE INTO procedural_memory_new
+                        SELECT procedure_id, tenant_id, domain, procedure_json FROM procedural_memory
+                    """)
+                    conn.execute("DROP TABLE procedural_memory")
+                    conn.execute("ALTER TABLE procedural_memory_new RENAME TO procedural_memory")
         finally:
             conn.close()
 
@@ -130,9 +191,15 @@ class SQLiteMemoryStorage(BaseMemoryStorage):
         outcome_str = json.dumps(data["verified_outcome"]) if data.get("verified_outcome") else None
         self._execute_commit(
             """
-            INSERT OR REPLACE INTO episodic_memory 
+            INSERT INTO episodic_memory
             (record_id, tenant_id, created_at, ttl_seconds, vector_json, payload_json, verified_outcome_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?);
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(tenant_id, record_id) DO UPDATE SET
+                created_at = excluded.created_at,
+                ttl_seconds = excluded.ttl_seconds,
+                vector_json = excluded.vector_json,
+                payload_json = excluded.payload_json,
+                verified_outcome_json = excluded.verified_outcome_json;
             """,
             (record_id, tenant_id, now, ttl, vec_str, payload_str, outcome_str),
         )
@@ -211,7 +278,12 @@ class SQLiteMemoryStorage(BaseMemoryStorage):
 
     def insert_rule(self, rule_id: str, tenant_id: str, domain: str, rule_data: Dict[str, Any]) -> None:
         self._execute_commit(
-            "INSERT OR REPLACE INTO semantic_rules (rule_id, tenant_id, domain, rule_json) VALUES (?, ?, ?, ?)",
+            """
+            INSERT INTO semantic_rules (rule_id, tenant_id, domain, rule_json) VALUES (?, ?, ?, ?)
+            ON CONFLICT(tenant_id, rule_id) DO UPDATE SET
+                domain = excluded.domain,
+                rule_json = excluded.rule_json;
+            """,
             (rule_id, tenant_id, domain, json.dumps(rule_data)),
         )
 
@@ -224,7 +296,12 @@ class SQLiteMemoryStorage(BaseMemoryStorage):
 
     def insert_procedure(self, proc_id: str, tenant_id: str, domain: str, proc_data: Dict[str, Any]) -> None:
         self._execute_commit(
-            "INSERT OR REPLACE INTO procedural_memory (procedure_id, tenant_id, domain, procedure_json) VALUES (?, ?, ?, ?)",
+            """
+            INSERT INTO procedural_memory (procedure_id, tenant_id, domain, procedure_json) VALUES (?, ?, ?, ?)
+            ON CONFLICT(tenant_id, procedure_id) DO UPDATE SET
+                domain = excluded.domain,
+                procedure_json = excluded.procedure_json;
+            """,
             (proc_id, tenant_id, domain, json.dumps(proc_data)),
         )
 

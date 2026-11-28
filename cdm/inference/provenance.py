@@ -24,7 +24,8 @@ def _load_runtime_secrets() -> Tuple[bytes, str, Dict[str, bytes]]:
     if env_secret:
         active_secret = env_secret.encode("utf-8") if len(env_secret) >= 32 else hashlib.sha256(env_secret.encode("utf-8")).digest()
     else:
-        key_file = os.environ.get("CDM_PROVENANCE_KEY_FILE", os.path.join("experiments", "provenance_secret.key"))
+        data_dir = os.environ.get("CDM_DATA_DIR", "experiments")
+        key_file = os.environ.get("CDM_PROVENANCE_KEY_FILE", os.path.join(data_dir, "provenance_secret.key"))
         if os.path.exists(key_file):
             try:
                 with open(key_file, "rb") as f:
@@ -35,8 +36,13 @@ def _load_runtime_secrets() -> Tuple[bytes, str, Dict[str, bytes]]:
             active_secret = os.urandom(32)
             try:
                 os.makedirs(os.path.dirname(os.path.abspath(key_file)), exist_ok=True)
-                with open(key_file, "wb") as f:
+                fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as f:
                     f.write(active_secret)
+                try:
+                    os.chmod(key_file, 0o600)
+                except OSError:
+                    pass
             except Exception:
                 pass
 
@@ -222,7 +228,7 @@ class PredictionProvenance:
             current_digest = cls.compute_prediction_digest(prediction_output)
             if current_digest != pred_digest:
                 return False, "unverified_caller_input", {
-                    "reason": f"Prediction output digest mismatch: outputs have been modified after inference.",
+                    "reason": "Prediction output digest mismatch: outputs have been modified after inference.",
                 }
 
         return True, "trained_model_prediction", {

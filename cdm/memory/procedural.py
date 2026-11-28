@@ -4,7 +4,7 @@ and workflows backed by persistent storage with tenant isolation.
 """
 
 from typing import Dict, List, Optional, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from cdm.memory.storage import BaseMemoryStorage, SQLiteMemoryStorage
 
 

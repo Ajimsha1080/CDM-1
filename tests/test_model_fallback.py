@@ -97,7 +97,7 @@ def test_software_only_api_startup_and_functionality_without_weights():
                 assert r_decision.status_code == 200
                 dec_data = r_decision.json()
                 assert dec_data["selected_candidate"] in ["respond_info", "escalate_tier2"]
-                assert dec_data["calibrated"] is True
+                assert dec_data["calibrated"] is False
                 assert "predicted_outcome" in dec_data
 
                 # 4. Verify cognitive process endpoint operates without neural weights

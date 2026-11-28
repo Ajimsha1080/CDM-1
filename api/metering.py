@@ -98,35 +98,56 @@ class DurableUsageMeter:
             finally:
                 conn.close()
 
-    def check_rate_limit(self, tenant_id: str, max_rpm: int = 120) -> Tuple[bool, int]:
+    _REDIS_SLIDING_WINDOW_LUA = """
+    local key = KEYS[1]
+    local window_start = tonumber(ARGV[1])
+    local now = tonumber(ARGV[2])
+    local max_rpm = tonumber(ARGV[3])
+    local cost = tonumber(ARGV[4])
+    local prefix = ARGV[5]
+
+    redis.call('ZREMRANGEBYSCORE', key, 0, window_start)
+    local current = redis.call('ZCARD', key)
+    if (current + cost) <= max_rpm then
+        for i = 1, cost do
+            redis.call('ZADD', key, now, prefix .. '_' .. i)
+        end
+        redis.call('EXPIRE', key, 70)
+        return {1, current + cost}
+    end
+    return {0, current}
+    """
+
+    def check_rate_limit(self, tenant_id: str, max_rpm: int = 120, cost: int = 1) -> Tuple[bool, int]:
         """Atomic sliding 60-second window rate limiting across concurrent workers.
 
-        Enforces atomic reservation under immediate transactions to prevent
-        time-of-check to time-of-use (TOCTOU) concurrency bypass.
+        Enforces atomic reservation under immediate transactions (or Redis Lua script)
+        to prevent time-of-check to time-of-use (TOCTOU) concurrency bypass.
 
         Returns:
             (is_allowed: bool, current_count: int)
         """
+        if cost < 1:
+            cost = 1
         now = time.time()
         window_start = now - 60.0
 
-        # Path A: Distributed Redis rate limiting (if configured)
+        # Path A: Distributed Redis rate limiting (atomic Lua script)
         if self._redis_client:
             try:
                 key = f"cdm:ratelimit:{tenant_id}"
-                pipe = self._redis_client.pipeline()
-                pipe.zremrangebyscore(key, 0, window_start)
-                pipe.zcard(key)
-                res = pipe.execute()
-                current_count = res[1]
-
-                if current_count < max_rpm:
-                    pipe2 = self._redis_client.pipeline()
-                    pipe2.zadd(key, {f"{now}_{secrets.token_hex(4)}": now})
-                    pipe2.expire(key, 70)
-                    pipe2.execute()
-                    return True, current_count + 1
-                return False, current_count
+                prefix = f"{now}_{secrets.token_hex(4)}"
+                res = self._redis_client.eval(
+                    self._REDIS_SLIDING_WINDOW_LUA,
+                    1,
+                    key,
+                    window_start,
+                    now,
+                    max_rpm,
+                    cost,
+                    prefix,
+                )
+                return bool(int(res[0])), int(res[1])
             except Exception:
                 # Fallback to transactional SQLite if Redis encounters transient error
                 pass
@@ -148,14 +169,14 @@ class DurableUsageMeter:
                 )
                 count = cur.fetchone()[0]
 
-                if count < max_rpm:
-                    # Atomically reserve slot
-                    cur.execute(
+                if (count + cost) <= max_rpm:
+                    # Atomically reserve `cost` slots
+                    cur.executemany(
                         "INSERT INTO rate_limit_tokens (tenant_id, timestamp) VALUES (?, ?);",
-                        (tenant_id, now),
+                        [(tenant_id, now)] * cost,
                     )
                     conn.execute("COMMIT;")
-                    return True, count + 1
+                    return True, count + cost
                 else:
                     conn.execute("ROLLBACK;")
                     return False, count

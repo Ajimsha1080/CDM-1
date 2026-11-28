@@ -18,6 +18,8 @@ cognitive decisions and safety statuses, and properly handle 14 key interaction 
 """
 
 import pytest
+
+pytestmark = pytest.mark.requires_weights
 import os
 import tempfile
 import time
@@ -41,6 +43,7 @@ def shared_engine():
         db_path = tmp.name
 
     engine = CognitiveEngine.from_pretrained(model_name_or_path=MODEL_PATH, db_path=db_path)
+    engine.external_retriever.allow_demo_knowledge = True
     yield engine
 
     if os.path.exists(db_path):

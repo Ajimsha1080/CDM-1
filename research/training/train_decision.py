@@ -88,5 +88,81 @@ def train_decision_heads(epochs: int = 10, lr: float = 1e-3, batch_size: int = 1
     return model
 
 
+def _evaluate_model_accuracy(model: CDMModel, eval_examples, preprocessor: DecisionPreprocessor) -> float:
+    """Compute held-out binary accuracy for regression gating."""
+    if not eval_examples:
+        return 0.0
+    device = next(model.parameters()).device
+    ds = DecisionDataset(eval_examples, preprocessor)
+    loader = DataLoader(ds, batch_size=16, shuffle=False, collate_fn=collate_decision_batch)
+    model.eval()
+    correct = 0
+    total = 0
+    with torch.no_grad():
+        for batch in loader:
+            outputs = model(
+                input_ids=batch["input_ids"].to(device),
+                attention_mask=batch["attention_mask"].to(device),
+                numeric_values=batch["numeric_values"].to(device),
+                missing_indicators=batch["missing_indicators"].to(device),
+                categorical_indices={k: v.to(device) for k, v in batch["categorical_indices"].items()},
+            )
+            preds = outputs["decision"]["binary_logits"].argmax(dim=-1).cpu()
+            targets = batch["targets"]["binary_target"].cpu()
+            correct += int((preds == targets).sum().item())
+            total += int(targets.numel())
+    return correct / max(total, 1)
+
+
+def evaluate_regression_gate(
+    candidate_model: CDMModel,
+    baseline_model: CDMModel,
+    eval_examples,
+    preprocessor: DecisionPreprocessor = None,
+):
+    """Promote candidate_model only if it beats baseline_model on held-out eval_examples."""
+    prep = preprocessor or DecisionPreprocessor()
+    cand_acc = _evaluate_model_accuracy(candidate_model, eval_examples, prep)
+    base_acc = _evaluate_model_accuracy(baseline_model, eval_examples, prep)
+    beats = cand_acc > base_acc
+    reason = (
+        f"Candidate accuracy {cand_acc:.4f} beats baseline {base_acc:.4f} (n={len(eval_examples)})."
+        if beats
+        else f"Candidate accuracy {cand_acc:.4f} did not beat baseline {base_acc:.4f} (n={len(eval_examples)}); keeping existing model."
+    )
+    return beats, {
+        "candidate_accuracy": round(cand_acc, 4),
+        "baseline_accuracy": round(base_acc, 4),
+        "n": len(eval_examples),
+        "reason": reason,
+    }
+
+
+def promote_model_if_better(
+    candidate_model: CDMModel,
+    baseline_model: CDMModel,
+    eval_examples,
+    target_dir: str,
+    preprocessor: DecisionPreprocessor = None,
+):
+    """Run regression gate and save candidate_model only if it beats baseline_model."""
+    import logging
+
+    logger = logging.getLogger("cdm.training.retrain")
+    passed, details = evaluate_regression_gate(
+        candidate_model=candidate_model,
+        baseline_model=baseline_model,
+        eval_examples=eval_examples,
+        preprocessor=preprocessor,
+    )
+    if passed:
+        os.makedirs(target_dir, exist_ok=True)
+        candidate_model.save_pretrained(target_dir)
+        logger.info("Promoted new model to %s: %s", target_dir, details["reason"])
+    else:
+        logger.warning("Regression gate rejected promotion: %s", details["reason"])
+    return passed, details
+
+
 if __name__ == "__main__":
     train_decision_heads()

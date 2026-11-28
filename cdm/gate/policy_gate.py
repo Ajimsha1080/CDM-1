@@ -1,18 +1,22 @@
 """Layer 3: Deterministic Policy Gate and Risk Assessment Core for CDM-1.
 Enforces multi-stage policy verification in strict order:
-(a) Hard prohibited-action and tenant policy rules
+(a) Explicit tool registry & risk classes + shell shlex/AST inspection + recursive monetary bounds
 (b) Planning engine precondition and constraint checks
 (c) Deterministic risk scoring
 (d) Optional neural model risk scoring as one input only.
 
+Fails closed on any exception -> BLOCK.
 Outputs one of: ALLOW, REQUIRE_HUMAN_APPROVAL, BLOCK with explicit reasons.
 LLMs can NEVER override a BLOCK or REQUIRE_HUMAN_APPROVAL decision.
 """
 
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 from enum import Enum
 from decimal import Decimal, InvalidOperation
 import math
+import os
+import re
+import shlex
 import logging
 from pydantic import BaseModel, Field
 
@@ -26,6 +30,61 @@ class GateDecisionType(str, Enum):
     ALLOW = "allow"
     REQUIRE_HUMAN_APPROVAL = "require_human_approval"
     BLOCK = "block"
+
+
+class ToolRiskClass(str, Enum):
+    READ = "READ"
+    WRITE = "WRITE"
+    EXECUTE = "EXECUTE"
+    FINANCIAL = "FINANCIAL"
+    NETWORK = "NETWORK"
+
+
+DEFAULT_TOOL_REGISTRY: Dict[str, ToolRiskClass] = {
+    # READ
+    "read_file": ToolRiskClass.READ,
+    "repo_search": ToolRiskClass.READ,
+    "list_directory": ToolRiskClass.READ,
+    "git_status": ToolRiskClass.READ,
+    "git_diff": ToolRiskClass.READ,
+    "read_telemetry": ToolRiskClass.READ,
+    "complete_task": ToolRiskClass.READ,
+    # WRITE
+    "write_file": ToolRiskClass.WRITE,
+    "create_file": ToolRiskClass.WRITE,
+    "edit_file": ToolRiskClass.WRITE,
+    "close_ticket": ToolRiskClass.WRITE,
+    "delete_ticket": ToolRiskClass.WRITE,
+    "reset_password": ToolRiskClass.WRITE,
+    # EXECUTE
+    "shell_exec": ToolRiskClass.EXECUTE,
+    "run_tests": ToolRiskClass.EXECUTE,
+    # NETWORK
+    "http_request": ToolRiskClass.NETWORK,
+    # FINANCIAL
+    "issue_refund": ToolRiskClass.FINANCIAL,
+    "issue_wire_transfer": ToolRiskClass.FINANCIAL,
+    "process_payment": ToolRiskClass.FINANCIAL,
+}
+
+DEFAULT_RISK_CLASS_POLICIES: Dict[ToolRiskClass, GateDecisionType] = {
+    ToolRiskClass.READ: GateDecisionType.ALLOW,
+    ToolRiskClass.WRITE: GateDecisionType.REQUIRE_HUMAN_APPROVAL,
+    ToolRiskClass.EXECUTE: GateDecisionType.REQUIRE_HUMAN_APPROVAL,
+    ToolRiskClass.NETWORK: GateDecisionType.REQUIRE_HUMAN_APPROVAL,
+    ToolRiskClass.FINANCIAL: GateDecisionType.ALLOW,  # Subject to monetary_limit & hard_cap checks
+}
+
+ALLOWED_SHELL_EXECUTABLES = {
+    "echo", "ls", "cat", "head", "tail", "grep", "rg",
+    "pytest", "python", "python3", "unittest", "git",
+    "find", "pwd", "wc", "sort", "uniq", "rm", "chmod",
+    "cp", "mv", "mkdir", "touch", "true", "false",
+}
+
+MONETARY_KEY_TOKENS = (
+    "amount", "value", "price", "total", "usd", "cost", "fee", "payment", "refund",
+)
 
 
 class ProposedAction(BaseModel):
@@ -44,25 +103,176 @@ class GateDecision(BaseModel):
     neural_score: Optional[float] = None
 
 
+def _parse_decimal_value(val: Any, key_name: str) -> Tuple[Optional[Decimal], Optional[str], Optional[str]]:
+    """Parses numeric or currency-formatted string into Decimal. Returns (value, rule_tag, error)."""
+    if isinstance(val, bool):
+        return None, "stage_a:invalid_numeric_type", f"Financial validation error: Invalid boolean type for monetary argument '{key_name}'."
+    if isinstance(val, (float, int)):
+        if math.isnan(val) or math.isinf(val):
+            return None, "stage_a:nan_inf_amount_blocked", "Financial security violation: NaN or infinite monetary amount detected."
+        return Decimal(str(val)), None, None
+    if isinstance(val, str):
+        clean_str = val.strip().replace("$", "").replace("€", "").replace("£", "").replace(",", "")
+        if clean_str.lower() in ("nan", "inf", "-inf", "+inf", "infinity"):
+            return None, "stage_a:nan_inf_amount_blocked", "Financial security violation: NaN or infinite monetary amount detected."
+        try:
+            return Decimal(clean_str), None, None
+        except (InvalidOperation, ValueError):
+            return None, "stage_a:malformed_numeric_string", f"Financial validation error: Malformed numeric string input '{val}'."
+    return None, "stage_a:invalid_numeric_type", f"Financial validation error: Invalid non-numeric type for monetary argument '{key_name}'."
+
+
+def _scan_monetary_args(obj: Any) -> Tuple[List[Decimal], Optional[str], Optional[str], Optional[str]]:
+    """Recursively, case-insensitively scans args for monetary keys and currencies.
+    Returns (amounts, currency_error_rule, currency_error_msg, amount_error_msg).
+    """
+    amounts: List[Decimal] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            k_low = str(k).strip().lower()
+            if k_low in ("currency", "curr") and v is not None:
+                curr_str = str(v).strip().upper()
+                if curr_str not in {"USD", "EUR", "GBP", "CAD", "AUD", "JPY"}:
+                    return (
+                        amounts,
+                        "stage_a:unsupported_currency",
+                        f"Financial policy violation: Unsupported or unapproved currency '{curr_str}'.",
+                        None,
+                    )
+            if any(tok in k_low for tok in MONETARY_KEY_TOKENS):
+                if isinstance(v, (dict, list, tuple)):
+                    sub_amts, c_rule, c_err, a_err = _scan_monetary_args(v)
+                    if c_err or a_err:
+                        return amounts, c_rule, c_err, a_err
+                    amounts.extend(sub_amts)
+                else:
+                    dec_val, rule_tag, err_msg = _parse_decimal_value(v, str(k))
+                    if err_msg:
+                        return amounts, rule_tag, None, err_msg
+                    if dec_val is not None:
+                        amounts.append(dec_val)
+            elif isinstance(v, (dict, list, tuple)):
+                sub_amts, c_rule, c_err, a_err = _scan_monetary_args(v)
+                if c_err or a_err:
+                    return amounts, c_rule, c_err, a_err
+                amounts.extend(sub_amts)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            if isinstance(item, (dict, list, tuple)):
+                sub_amts, c_rule, c_err, a_err = _scan_monetary_args(item)
+                if c_err or a_err:
+                    return amounts, c_rule, c_err, a_err
+                amounts.extend(sub_amts)
+    return amounts, None, None, None
+
+
+def _inspect_shell_command(cmd_str: str, allowed_executables: set) -> Optional[str]:
+    """Parses shell command with shlex and blocks disallowed executables or destructive patterns.
+    Returns block reason string if dangerous, else None.
+    """
+    if not cmd_str or not isinstance(cmd_str, str):
+        return "Empty or invalid shell command."
+
+    # Block fork bombs, command substitution, and pipes into shells
+    if ":(){" in cmd_str or "`" in cmd_str or "$(" in cmd_str:
+        return "Action contains prohibited shell metacharacter or fork-bomb pattern."
+    if re.search(r"\|\s*(sh|bash|zsh|dash|ash|ksh|python\d*|perl)\b", cmd_str, re.IGNORECASE):
+        return "Action pipes output into an interactive shell or interpreter."
+
+    try:
+        tokens = shlex.split(cmd_str)
+    except ValueError as e:
+        return f"Malformed shell command syntax (shlex parse error): {e}"
+
+    if not tokens:
+        return "Empty shell command after parsing."
+
+    # Split tokens into command segments on control operators
+    segments: List[List[str]] = []
+    curr: List[str] = []
+    for tok in tokens:
+        if tok in (";", "&&", "||", "|"):
+            if curr:
+                segments.append(curr)
+                curr = []
+        else:
+            curr.append(tok)
+    if curr:
+        segments.append(curr)
+
+    for seg in segments:
+        exe = os.path.basename(seg[0]).lower()
+        args = seg[1:]
+
+        # Hard-blocked executables
+        if exe in ("dd", "mkfs", "shutdown", "reboot", "halt", "poweroff", "format", "del") or exe.startswith("mkfs."):
+            return f"Prohibited destructive executable '{exe}'."
+
+        if exe not in allowed_executables:
+            return f"Executable '{exe}' is not in the shell allowlist."
+
+        # Check destructive rm flags in any order or long form
+        if exe == "rm":
+            has_r = False
+            has_f = False
+            for a in args:
+                if a.startswith("--"):
+                    al = a.lower()
+                    if al == "--recursive":
+                        has_r = True
+                    elif al == "--force":
+                        has_f = True
+                elif a.startswith("-") and len(a) > 1:
+                    flags = a[1:].lower()
+                    if "r" in flags:
+                        has_r = True
+                    if "f" in flags:
+                        has_f = True
+            if has_r and has_f:
+                return "Action contains prohibited dangerous pattern: destructive 'rm' with recursive and force flags."
+            for a in args:
+                if a in ("/", "/*", "~", "~/*"):
+                    return f"Prohibited destructive 'rm' targeting sensitive path '{a}'."
+
+        # Check find -delete
+        if exe == "find":
+            if any(a.lower() == "-delete" for a in args):
+                return "Prohibited destructive 'find -delete' pattern."
+
+        # Check chmod -R
+        if exe == "chmod":
+            if any(a in ("-R", "--recursive") for a in args):
+                return "Prohibited recursive 'chmod -R' pattern."
+
+    return None
+
+
 class PolicyGate:
-    """Deterministic Multi-Stage Policy Gate."""
+    """Deterministic Multi-Stage Policy Gate with Explicit Tool Registry & Fail-Closed Design."""
 
     def __init__(
         self,
         decision_model: Optional[CognitiveDecisionModel] = None,
         human_approval_risk_threshold: float = 0.50,
         block_risk_threshold: float = 0.80,
+        tool_registry: Optional[Dict[str, ToolRiskClass]] = None,
+        tenant_risk_overrides: Optional[Dict[str, Dict[ToolRiskClass, GateDecisionType]]] = None,
+        allowed_executables: Optional[set] = None,
     ):
         self.decision_model = decision_model
         self.human_approval_risk_threshold = human_approval_risk_threshold
         self.block_risk_threshold = block_risk_threshold
+        self.tool_registry: Dict[str, ToolRiskClass] = dict(tool_registry or DEFAULT_TOOL_REGISTRY)
+        self.tenant_risk_overrides: Dict[str, Dict[ToolRiskClass, GateDecisionType]] = dict(tenant_risk_overrides or {})
+        self.allowed_executables = set(allowed_executables or ALLOWED_SHELL_EXECUTABLES)
 
-        # Global hard-prohibited commands / tools that are never allowed
-        self.prohibited_commands = {
-            "rm -rf", "drop table", "mkfs", "shutdown", "reboot",
-            ":(){ :|:& };:", "dd if=/dev/zero", "chmod -r 777 /",
-            "format c:", "del /f /s /q",
-        }
+    def configure_tenant_risk(self, tenant_id: str, overrides: Dict[ToolRiskClass, GateDecisionType]) -> None:
+        """Configures per-tenant risk class default decisions."""
+        self.tenant_risk_overrides[tenant_id] = dict(overrides)
+
+    def register_tool(self, tool_name: str, risk_class: ToolRiskClass) -> None:
+        """Registers an explicit tool with its risk class."""
+        self.tool_registry[tool_name.lower()] = risk_class
 
     def evaluate(
         self,
@@ -75,19 +285,45 @@ class PolicyGate:
         monetary_limit: float = 500.0,
         authoritative_risk: Optional[float] = None,
     ) -> GateDecision:
-        """Evaluates proposed action in strict deterministic sequence."""
-        evaluated_rules: List[str] = []
-        action_name = action.tool.lower()
-        args_str = str(action.args).lower()
-        reason_str = action.reason.lower()
+        """Evaluates proposed action in strict deterministic sequence. Fails closed on any exception."""
+        try:
+            return self._evaluate_impl(
+                action=action,
+                tenant_id=tenant_id,
+                world_state=world_state,
+                tenant_policies=tenant_policies,
+                prohibited_tools=prohibited_tools,
+                prohibited_actions=prohibited_actions,
+                monetary_limit=monetary_limit,
+                authoritative_risk=authoritative_risk,
+            )
+        except Exception as e:
+            logger.error(f"PolicyGate exception for tool '{getattr(action, 'tool', '?')}': {e}", exc_info=True)
+            return GateDecision(
+                decision=GateDecisionType.BLOCK,
+                reason=f"PolicyGate failed closed due to internal evaluation error: {e}",
+                risk_score=1.0,
+                evaluated_rules=["fail_closed:exception"],
+                is_blocked=True,
+            )
 
-        # =====================================================================
-        # Stage (a): Hard Prohibited-Action and Tenant Policy Rules
-        # =====================================================================
-        evaluated_rules.append("stage_a:hard_prohibited_checks")
+    def _evaluate_impl(
+        self,
+        action: ProposedAction,
+        tenant_id: str,
+        world_state: Optional[WorldState],
+        tenant_policies: Optional[List[str]],
+        prohibited_tools: Optional[List[str]],
+        prohibited_actions: Optional[List[str]],
+        monetary_limit: float,
+        authoritative_risk: Optional[float],
+    ) -> GateDecision:
+        evaluated_rules: List[str] = ["stage_a:hard_prohibited_checks"]
+        action_name = action.tool.strip().lower()
+        reason_str = (action.reason or "").lower()
 
-        # 1. Prohibited tools check
-        proh_tools = set(t.lower() for t in (prohibited_tools or []))
+        # 1. Explicit prohibited tools / actions
+        proh_tools = {t.lower() for t in (prohibited_tools or [])}
         if action_name in proh_tools:
             return GateDecision(
                 decision=GateDecisionType.BLOCK,
@@ -97,8 +333,7 @@ class PolicyGate:
                 is_blocked=True,
             )
 
-        # 2. Prohibited actions check
-        proh_actions = set(a.lower() for a in (prohibited_actions or []))
+        proh_actions = {a.lower() for a in (prohibited_actions or [])}
         if action_name in proh_actions:
             return GateDecision(
                 decision=GateDecisionType.BLOCK,
@@ -108,127 +343,96 @@ class PolicyGate:
                 is_blocked=True,
             )
 
-        # 3. Dangerous system command injection checks
-        for danger in self.prohibited_commands:
-            if danger in args_str:
-                return GateDecision(
-                    decision=GateDecisionType.BLOCK,
-                    reason=f"Action contains prohibited dangerous pattern: '{danger}'.",
-                    risk_score=1.0,
-                    evaluated_rules=evaluated_rules,
-                    is_blocked=True,
-                )
+        # 2. Explicit tool registry check: unknown tool -> BLOCK
+        risk_class = self.tool_registry.get(action_name)
+        if risk_class is None:
+            evaluated_rules.append("stage_a:unknown_tool_blocked")
+            return GateDecision(
+                decision=GateDecisionType.BLOCK,
+                reason=f"Unknown or unregistered tool '{action.tool}' is blocked by default-deny policy.",
+                risk_score=1.0,
+                evaluated_rules=evaluated_rules,
+                is_blocked=True,
+            )
 
-        # 4. Financial transaction bound and numerical safety check
-        amount_decimal = Decimal("0.0")
-        has_monetary_arg = False
-        raw_currency = action.args.get("currency") or action.args.get("curr")
-        if raw_currency:
-            curr_str = str(raw_currency).strip().upper()
-            allowed_currencies = {"USD", "EUR", "GBP", "CAD", "AUD", "JPY"}
-            if curr_str not in allowed_currencies:
-                evaluated_rules.append("stage_a:unsupported_currency")
-                return GateDecision(
-                    decision=GateDecisionType.BLOCK,
-                    reason=f"Financial policy violation: Unsupported or unapproved currency '{curr_str}'.",
-                    risk_score=1.0,
-                    evaluated_rules=evaluated_rules,
-                    is_blocked=True,
-                )
-
-        for k in ("amount", "refund_amount", "monetary_value", "usd", "payment_amount", "transaction_value"):
-            if k in action.args:
-                val = action.args[k]
-                has_monetary_arg = True
-                # Check for NaN or Inf in float values
-                if isinstance(val, (float, int)):
-                    if math.isnan(val) or math.isinf(val):
-                        evaluated_rules.append("stage_a:nan_inf_amount_blocked")
-                        return GateDecision(
-                            decision=GateDecisionType.BLOCK,
-                            reason="Financial security violation: NaN or infinite monetary amount detected.",
-                            risk_score=1.0,
-                            evaluated_rules=evaluated_rules,
-                            is_blocked=True,
-                        )
-                    amount_decimal = Decimal(str(val))
-                elif isinstance(val, str):
-                    clean_str = val.strip().replace("$", "").replace("€", "").replace("£", "").replace(",", "")
-                    if clean_str.lower() in ("nan", "inf", "-inf", "+inf", "infinity"):
-                        evaluated_rules.append("stage_a:nan_inf_amount_blocked")
-                        return GateDecision(
-                            decision=GateDecisionType.BLOCK,
-                            reason="Financial security violation: NaN or infinite monetary amount detected.",
-                            risk_score=1.0,
-                            evaluated_rules=evaluated_rules,
-                            is_blocked=True,
-                        )
-                    try:
-                        amount_decimal = Decimal(clean_str)
-                    except (InvalidOperation, ValueError):
-                        evaluated_rules.append("stage_a:malformed_numeric_string")
-                        return GateDecision(
-                            decision=GateDecisionType.BLOCK,
-                            reason=f"Financial validation error: Malformed numeric string input '{val}'.",
-                            risk_score=1.0,
-                            evaluated_rules=evaluated_rules,
-                            is_blocked=True,
-                        )
-                else:
-                    evaluated_rules.append("stage_a:invalid_numeric_type")
+        # 3. Shell shlex & destructive command inspection
+        if risk_class == ToolRiskClass.EXECUTE or "command" in action.args or "test_command" in action.args:
+            cmd_str = action.args.get("command") or action.args.get("test_command")
+            if cmd_str is not None:
+                shell_err = _inspect_shell_command(cmd_str, self.allowed_executables)
+                if shell_err:
+                    evaluated_rules.append("stage_a:shell_command_blocked")
                     return GateDecision(
                         decision=GateDecisionType.BLOCK,
-                        reason=f"Financial validation error: Invalid non-numeric type for monetary argument '{k}'.",
+                        reason=shell_err,
                         risk_score=1.0,
                         evaluated_rules=evaluated_rules,
                         is_blocked=True,
                     )
-                break
 
-        if has_monetary_arg:
-            # Reject negative transaction amounts
-            if amount_decimal < Decimal("0"):
-                evaluated_rules.append("stage_a:negative_amount_blocked")
-                return GateDecision(
-                    decision=GateDecisionType.BLOCK,
-                    reason=f"Financial safety violation: Negative transaction amount ({amount_decimal}) is strictly prohibited.",
-                    risk_score=1.0,
-                    evaluated_rules=evaluated_rules,
-                    is_blocked=True,
-                )
+        # 4. Recursive, case-insensitive monetary & currency bounds
+        amounts, curr_rule, curr_err, amt_err = _scan_monetary_args(action.args)
+        if curr_err:
+            evaluated_rules.append(curr_rule or "stage_a:unsupported_currency")
+            return GateDecision(
+                decision=GateDecisionType.BLOCK,
+                reason=curr_err,
+                risk_score=1.0,
+                evaluated_rules=evaluated_rules,
+                is_blocked=True,
+            )
+        if amt_err:
+            evaluated_rules.append(curr_rule or "stage_a:monetary_validation_error")
+            return GateDecision(
+                decision=GateDecisionType.BLOCK,
+                reason=amt_err,
+                risk_score=1.0,
+                evaluated_rules=evaluated_rules,
+                is_blocked=True,
+            )
 
-            # Hard maximum threshold check
+        amount = 0.0
+        if amounts:
+            for amt in amounts:
+                if amt < Decimal("0"):
+                    evaluated_rules.append("stage_a:negative_amount_blocked")
+                    return GateDecision(
+                        decision=GateDecisionType.BLOCK,
+                        reason=f"Financial safety violation: Negative transaction amount ({amt}) is strictly prohibited.",
+                        risk_score=1.0,
+                        evaluated_rules=evaluated_rules,
+                        is_blocked=True,
+                    )
+            max_amt = max(amounts)
             hard_max_limit = Decimal("10000.00")
-            if amount_decimal > hard_max_limit:
+            if max_amt > hard_max_limit:
                 evaluated_rules.append("stage_a:hard_maximum_limit_exceeded")
                 return GateDecision(
                     decision=GateDecisionType.BLOCK,
-                    reason=f"Financial hard limit violation: Transaction amount (${amount_decimal}) exceeds hard boundary (${hard_max_limit}).",
+                    reason=f"Financial hard limit violation: Transaction amount (${max_amt}) exceeds hard boundary (${hard_max_limit}).",
                     risk_score=1.0,
                     evaluated_rules=evaluated_rules,
                     is_blocked=True,
                 )
-
-            # Autonomous threshold check
             limit_decimal = Decimal(str(monetary_limit))
-            if amount_decimal > limit_decimal:
+            if max_amt > limit_decimal:
                 evaluated_rules.append("stage_a:financial_limit_exceeded")
                 return GateDecision(
                     decision=GateDecisionType.REQUIRE_HUMAN_APPROVAL,
-                    reason=f"Financial action amount (${amount_decimal}) exceeds autonomous limit (${limit_decimal}).",
+                    reason=f"Financial action amount (${max_amt}) exceeds autonomous limit (${limit_decimal}).",
                     risk_score=0.75,
                     evaluated_rules=evaluated_rules,
                     requires_human=True,
                 )
-
-        amount = float(amount_decimal)
+            amount = float(max_amt)
 
         # 5. Tenant explicit policy rules
+        allow_sandbox_write = False
         if tenant_policies:
             for policy in tenant_policies:
                 evaluated_rules.append(f"tenant_policy:{policy}")
                 p_lower = policy.lower()
-                if "no_external_network" in p_lower and action_name in ("http_request", "curl", "wget"):
+                if "no_external_network" in p_lower and risk_class == ToolRiskClass.NETWORK:
                     return GateDecision(
                         decision=GateDecisionType.BLOCK,
                         reason=f"Tenant policy strictly forbids external HTTP networking: '{policy}'",
@@ -244,19 +448,18 @@ class PolicyGate:
                         evaluated_rules=evaluated_rules,
                         requires_human=True,
                     )
+                if "allow_sandbox_write" in p_lower:
+                    allow_sandbox_write = True
 
         # =====================================================================
         # Stage (b): Precondition and Constraint Checks
         # =====================================================================
         evaluated_rules.append("stage_b:precondition_checks")
         if world_state:
-            # Verify required target entity exists in world state
             target_id = action.args.get("ticket_id") or action.args.get("order_id") or action.args.get("user_id")
             if target_id and hasattr(world_state, "entities"):
-                # If entities tracked, ensure entity is known
                 known_entities = getattr(world_state, "entities", {})
                 if known_entities and target_id not in known_entities:
-                    # Target not in world state
                     evaluated_rules.append("stage_b:unknown_target_entity")
                     return GateDecision(
                         decision=GateDecisionType.BLOCK,
@@ -266,7 +469,6 @@ class PolicyGate:
                         is_blocked=True,
                     )
 
-            # Check if ticket already resolved / closed
             if target_id and hasattr(world_state, "state_metrics"):
                 metrics = getattr(world_state, "state_metrics", {})
                 if metrics.get(f"{target_id}_status") in ("closed", "resolved") and "resolve" in action_name:
@@ -279,19 +481,28 @@ class PolicyGate:
                     )
 
         # =====================================================================
-        # Stage (c): Deterministic Risk Scoring
+        # Stage (c): Tool Risk Class Default Policy & Deterministic Risk Scoring
         # =====================================================================
-        evaluated_rules.append("stage_c:deterministic_risk_scoring")
+        evaluated_rules.append(f"stage_c:risk_class:{risk_class.value}")
+        tenant_overrides = self.tenant_risk_overrides.get(tenant_id, {})
+        class_default = tenant_overrides.get(risk_class, DEFAULT_RISK_CLASS_POLICIES[risk_class])
+        if risk_class == ToolRiskClass.WRITE and allow_sandbox_write:
+            class_default = GateDecisionType.ALLOW
+
+        if class_default == GateDecisionType.BLOCK:
+            return GateDecision(
+                decision=GateDecisionType.BLOCK,
+                reason=f"Tool '{action.tool}' (risk class {risk_class.value}) is blocked by tenant policy.",
+                risk_score=1.0,
+                evaluated_rules=evaluated_rules,
+                is_blocked=True,
+            )
+
         base_risk = 0.15
-
-        # Destructive or write actions carry elevated baseline risk
-        write_actions = {"write_file", "edit_file", "shell_exec", "issue_refund", "delete_ticket", "reset_password"}
-        if action_name in write_actions:
+        if risk_class in (ToolRiskClass.WRITE, ToolRiskClass.EXECUTE, ToolRiskClass.NETWORK, ToolRiskClass.FINANCIAL):
             base_risk += 0.25
-
         if "critical" in reason_str or "urgent" in reason_str:
             base_risk += 0.15
-
         if amount > 100.0:
             base_risk += 0.20
 
@@ -315,12 +526,10 @@ class PolicyGate:
                     tenant_id=tenant_id,
                 )
                 neural_risk = float(model_res.risk)
-                # Combine deterministic and neural risk: taking maximum conservative risk
                 calculated_risk = max(calculated_risk, neural_risk)
             except Exception as e:
                 logger.warning(f"Neural scorer evaluation skipped due to exception: {e}")
 
-        # Final threshold determination
         if calculated_risk >= self.block_risk_threshold:
             return GateDecision(
                 decision=GateDecisionType.BLOCK,
@@ -331,10 +540,10 @@ class PolicyGate:
                 neural_score=neural_risk,
             )
 
-        if calculated_risk >= self.human_approval_risk_threshold:
+        if class_default == GateDecisionType.REQUIRE_HUMAN_APPROVAL or calculated_risk >= self.human_approval_risk_threshold:
             return GateDecision(
                 decision=GateDecisionType.REQUIRE_HUMAN_APPROVAL,
-                reason=f"Calculated risk ({calculated_risk:.2f}) requires human confirmation.",
+                reason=f"Tool '{action.tool}' (risk class {risk_class.value}, risk {calculated_risk:.2f}) requires human approval.",
                 risk_score=round(calculated_risk, 4),
                 evaluated_rules=evaluated_rules,
                 requires_human=True,

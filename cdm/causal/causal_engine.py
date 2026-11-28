@@ -4,7 +4,7 @@ from temporal association and causal mechanisms, supports causal hypotheses,
 and evaluates justified counterfactual queries without fabricating ungrounded links.
 """
 
-from typing import Dict, List, Optional, Any, Set, Tuple
+from typing import Dict, List, Optional, Any, Tuple
 from enum import Enum
 import time
 import uuid

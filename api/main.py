@@ -9,12 +9,13 @@ import sys
 import time
 import json
 import uuid
+import asyncio
 import logging
-from typing import Dict, List, Optional, Any, Union
+from typing import Dict, List, Optional, Any
 from contextlib import asynccontextmanager
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from fastapi import FastAPI, Depends, HTTPException, Security, Request, status, UploadFile, File, Form
+from fastapi import FastAPI, Depends, HTTPException, Security, Request, Query, status, UploadFile, File, Form
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.exceptions import RequestValidationError
@@ -26,8 +27,17 @@ import uvicorn
 from cdm import __version__
 from cdm.inference.pipeline import CognitiveDecisionModel
 from cdm.cognitive.engine import CognitiveEngine
-from cdm.cognitive.state import CognitiveEngineResult
-from cdm.agent.loop import AgentControlLoop, AgentRunState, AgentStore
+from cdm.agent.loop import AgentControlLoop, AgentStore
+from api.auth import PersistentApiKeyManager
+from api.metering import DurableUsageMeter
+from cdm.context.session_manager import SessionManager
+from cdm.retrieval.document_extractor import TenantDocumentManager
+from cdm.security.approval import ActionApproval
+from cdm.config.env import get_env, is_production_env, get_cors_origins
+from cdm.security.manifest_verification import (
+    verify_checkpoint_authenticity,
+    SecurityVerificationError,
+)
 
 # Structured Logging Configuration
 logging.basicConfig(
@@ -36,22 +46,16 @@ logging.basicConfig(
 )
 logger = logging.getLogger("cdm.api")
 
-from api.auth import PersistentApiKeyManager
-from api.metering import DurableUsageMeter
-
 # Configurable Writable Data Paths (Item 6)
 DATA_DIR = os.environ.get("CDM_DATA_DIR", "experiments")
 KEY_DB_PATH = os.environ.get("CDM_KEY_DB", os.path.join(DATA_DIR, "api_keys.sqlite"))
 METER_DB_PATH = os.environ.get("CDM_METER_DB", os.path.join(DATA_DIR, "api_usage_meter.sqlite"))
 MEMORY_DB_PATH = os.environ.get("CDM_MEMORY_DB", os.path.join(DATA_DIR, "cognitive_memory.db"))
 AGENT_DB_PATH = os.environ.get("CDM_AGENT_DB", os.path.join(DATA_DIR, "agent_runs.sqlite"))
+SANDBOX_ROOT = os.environ.get("CDM_SANDBOX_ROOT", os.path.join(DATA_DIR, "sandboxes"))
 
 KEY_MANAGER = PersistentApiKeyManager(db_path=KEY_DB_PATH)
 USAGE_METER = DurableUsageMeter(db_path=METER_DB_PATH)
-
-from cdm.context.session_manager import SessionManager, ConversationSession
-from cdm.retrieval.document_extractor import TenantDocumentManager, DocumentMetadata
-from cdm.security.approval import ActionApproval, generate_action_approval, verify_action_approval
 
 SESSION_MANAGER = SessionManager(db_path=MEMORY_DB_PATH)
 DOCUMENT_MANAGER = TenantDocumentManager(db_path=MEMORY_DB_PATH)
@@ -351,6 +355,17 @@ async def lifespan(app: FastAPI):
 
     # Fail startup in production if secrets are missing or default
     KEY_MANAGER.check_production_safety()
+    from cdm.security.approval import get_hmac_secret
+    get_hmac_secret()
+
+    from cdm.execution.tools.file_tool import validate_sandbox_root
+    app_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    prov_key_file = os.environ.get("CDM_PROVENANCE_KEY_FILE", os.path.join(DATA_DIR, "provenance_secret.key"))
+    validate_sandbox_root(
+        SANDBOX_ROOT,
+        app_dir=app_root,
+        forbidden_files=[KEY_DB_PATH, METER_DB_PATH, MEMORY_DB_PATH, AGENT_DB_PATH, prov_key_file],
+    )
 
     is_prod = (os.environ.get("CDM_ENV", "production").lower() in ("production", "prod")) or (
         os.environ.get("CDM_PRODUCTION_MODE", "").strip().lower() in ("1", "true", "yes")
@@ -389,6 +404,8 @@ async def lifespan(app: FastAPI):
         runtime_agent_loop = AgentControlLoop(
             cognitive_engine=runtime_cognitive_engine,
             store=AgentStore(AGENT_DB_PATH),
+            sandbox_root=SANDBOX_ROOT,
+            isolate_tenants=True,
         )
         if getattr(runtime_model, "is_fallback", False):
             logger.warning("CDM-1 Model initialized in deterministic rule-based fallback mode (weights absent).")
@@ -419,16 +436,10 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:8000",
-        "http://127.0.0.1:8000",
-        "*"
-    ],
+    allow_origins=get_cors_origins(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
 )
 
 MAX_REQUEST_BODY_BYTES = 1048576  # 1 MB
@@ -552,11 +563,6 @@ def health_check():
         "timestamp": time.time(),
     }
 
-
-from cdm.security.manifest_verification import (
-    verify_checkpoint_authenticity,
-    SecurityVerificationError,
-)
 
 VERIFIED_CHECKPOINT_HASH: Optional[str] = None
 
@@ -1049,16 +1055,19 @@ async def chat_completions(
 
     full_text = f"{system_prompt.strip()}\n\n{user_prompt}".strip() if system_prompt.strip() else user_prompt
 
-    # 2. Execute authoritative cognitive processing
-    session_obj = SESSION_MANAGER.get_or_create_session(
-        tenant_id=tenant["tenant_id"],
-        session_id=req.session_id,
-    )
-    res = runtime_cognitive_engine.process(
-        text=full_text,
-        session_id=session_obj.session_id,
-        tenant_id=tenant["tenant_id"],
-    )
+    # 2. Execute authoritative cognitive processing off the event loop
+    def _run_chat_cog():
+        session_obj = SESSION_MANAGER.get_or_create_session(
+            tenant_id=tenant["tenant_id"],
+            session_id=req.session_id,
+        )
+        return runtime_cognitive_engine.process(
+            text=full_text,
+            session_id=session_obj.session_id,
+            tenant_id=tenant["tenant_id"],
+        )
+
+    res = await asyncio.to_thread(_run_chat_cog)
     answer_text = res.answer or res.explanation or "Decision processed successfully."
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     created_ts = int(time.time())
@@ -1172,7 +1181,8 @@ async def anthropic_messages(
 
     full_text = f"{req.system}\n\n{user_prompt}".strip() if req.system else user_prompt
 
-    res = runtime_cognitive_engine.process(
+    res = await asyncio.to_thread(
+        runtime_cognitive_engine.process,
         text=full_text,
         tenant_id=tenant["tenant_id"],
     )
@@ -1250,14 +1260,19 @@ def batch_decisions(
     batch_count = len(batch_req.requests)
     rpm_limit = tenant.get("rate_limit_rpm", 120)
 
-    # Check capacity for full batch against durable meter
-    allowed, current_count = USAGE_METER.check_rate_limit(tenant["tenant_id"], max_rpm=rpm_limit)
-    if not allowed or (current_count + batch_count > rpm_limit):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Batch size ({batch_count}) exceeds available rate limit capacity ({rpm_limit - current_count} remaining).",
-            headers={"Retry-After": "60"},
+    # Atomically reserve remaining slots for the batch (1 slot already reserved by authenticate_and_rate_limit)
+    if batch_count > 1:
+        allowed, current_count = USAGE_METER.check_rate_limit(
+            tenant["tenant_id"],
+            max_rpm=rpm_limit,
+            cost=batch_count - 1,
         )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Batch size ({batch_count}) exceeds available rate limit capacity ({max(0, rpm_limit - current_count)} remaining).",
+                headers={"Retry-After": "60"},
+            )
 
     results = []
     for req in batch_req.requests:
@@ -1359,6 +1374,16 @@ def create_approval_token(
     tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
 ):
     """Generates a cryptographically signed expiring action-bound approval token for an operator."""
+    if tenant.get("role", "agent") != "approver":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: only keys with 'approver' role may mint approval tokens.",
+        )
+    if ttl_seconds < 1.0 or ttl_seconds > 3600.0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="ttl_seconds must be between 1 and 3600.",
+        )
     if runtime_agent_loop is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1383,7 +1408,6 @@ def create_approval_token(
     token_str = runtime_agent_loop.generate_approval_token(
         run_id=run_id, operator_id=operator_id, ttl_seconds=ttl_seconds
     )
-    from cdm.security.approval import ActionApproval
     token_obj = ActionApproval.deserialize(token_str)
     return ApprovalTokenResponse(
         run_id=run_id,
@@ -1402,6 +1426,16 @@ def approve_agent_run(
     tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
 ):
     """Human approval gate: approves suspended high-risk action using cryptographically verifiable action-bound validation."""
+    if tenant.get("role", "agent") != "approver":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: only keys with 'approver' role may approve pending actions.",
+        )
+    if not req.approval_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="approval_token is required.",
+        )
     if runtime_agent_loop is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1481,7 +1515,7 @@ def reject_agent_run(
 
 @app.get("/v1/agent/runs", response_model=List[AgentRunResponse])
 def list_agent_runs(
-    limit: int = 50,
+    limit: int = Query(50, ge=1, le=200),
     tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
 ):
     """Lists recent agent runs for the authenticated tenant."""
@@ -1496,7 +1530,7 @@ def list_agent_runs(
 
 @app.get("/v1/memory/records")
 def get_memory_records(
-    limit: int = 50,
+    limit: int = Query(50, ge=1, le=200),
     tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
 ):
     """Inspect episodic, semantic (rules), and procedural memory records."""
@@ -1591,7 +1625,7 @@ def create_session(
 
 @app.get("/v1/sessions", response_model=List[SessionResponse])
 def list_sessions(
-    limit: int = 50,
+    limit: int = Query(50, ge=1, le=200),
     tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
 ):
     """Lists active conversation sessions for the authenticated tenant."""
@@ -1817,14 +1851,12 @@ def search_documents(
 
 
 @app.get("/v1/diagnostics")
-def get_diagnostics():
-    """Provides system diagnostics, runtime parameters, checkpoint status, and DB presence."""
+def get_diagnostics(tenant: Dict[str, str] = Depends(authenticate_and_rate_limit)):
+    """Provides authenticated system diagnostics without exposing host file paths or raw exceptions."""
     import torch
     import platform
 
-    is_prod = (os.environ.get("CDM_ENV", "production").lower() in ("production", "prod")) or (
-        os.environ.get("CDM_PRODUCTION_MODE", "").strip().lower() in ("1", "true", "yes")
-    )
+    is_prod = is_production_env()
     model_path = os.environ.get("CDM_MODEL_PATH", "experiments/release/cdm-1-general")
     if not os.path.exists(model_path):
         model_path = "experiments/checkpoints/cdm-1-general"
@@ -1834,7 +1866,7 @@ def get_diagnostics():
     return {
         "runtime": {
             "python_version": platform.python_version(),
-            "platform": platform.platform(),
+            "platform": platform.system(),
             "torch_version": torch.__version__,
             "cuda_available": torch.cuda.is_available(),
             "device": str(getattr(runtime_model, "device", "cpu")),
@@ -1844,11 +1876,10 @@ def get_diagnostics():
             "mode": "rule_based_fallback" if getattr(runtime_model, "is_fallback", False) else "neural",
             "is_fallback": getattr(runtime_model, "is_fallback", False),
             "parameters": "158M" if not getattr(runtime_model, "is_fallback", False) else "0",
-            "model_path": model_path,
             "weights_exist": os.path.exists(weights_path),
             "manifest_exist": os.path.exists(manifest_path),
             "weights_sha256": VERIFIED_CHECKPOINT_HASH,
-            "load_error": model_load_error,
+            "has_load_error": model_load_error is not None,
         },
         "databases": {
             "api_keys": os.path.exists(KEY_DB_PATH),
@@ -1858,24 +1889,33 @@ def get_diagnostics():
         },
         "environment": {
             "is_production": is_prod,
-            "data_dir": DATA_DIR,
         },
     }
 
 
+_DEV_DEFAULT_KEY: Optional[str] = None
+
+
 @app.get("/v1/dev/default-key")
 def get_dev_default_key(request: Request):
-    """Securely issues an ephemeral developer key for the local playground on loopback only.
-    Strictly disabled in production environments.
+    """Issues and reuses a single ephemeral developer key for the local playground on loopback only.
+    Strictly disabled (404) unless CDM_ENV=development.
     """
-    is_prod = (os.environ.get("CDM_ENV", "").lower() in ("production", "prod")) or (
-        os.environ.get("CDM_PRODUCTION_MODE", "").strip().lower() in ("1", "true", "yes")
-    )
-    if is_prod:
+    global _DEV_DEFAULT_KEY
+    if get_env() != "development" or is_production_env():
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Development key issuance is strictly disabled in production environments.",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not Found",
         )
+
+    origin = request.headers.get("origin")
+    if origin:
+        allowed_origins = get_cors_origins()
+        if origin not in allowed_origins:
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": "Disallowed Origin for development key endpoint."},
+            )
 
     client_host = getattr(request.client, "host", "") if request.client else ""
     is_local = client_host in ("127.0.0.1", "localhost", "::1", "testclient")
@@ -1886,6 +1926,9 @@ def get_dev_default_key(request: Request):
         )
 
     import secrets
+    if _DEV_DEFAULT_KEY and KEY_MANAGER.validate_key(_DEV_DEFAULT_KEY) is not None:
+        return {"api_key": _DEV_DEFAULT_KEY, "tenant_id": "tenant_dev_default"}
+
     ephemeral_key = f"cdm_dev_{secrets.token_hex(16)}"
     KEY_MANAGER.register_key(
         raw_key=ephemeral_key,
@@ -1894,6 +1937,7 @@ def get_dev_default_key(request: Request):
         rate_limit_rpm=600,
         label="Ephemeral Local Dev Key",
     )
+    _DEV_DEFAULT_KEY = ephemeral_key
     return {"api_key": ephemeral_key, "tenant_id": "tenant_dev_default"}
 
 

@@ -3,7 +3,7 @@ After each action, verifies the actual physical or state outcome against task sp
 Explicitly refuses to accept the LLM's self-reported claim of success.
 """
 
-from typing import Dict, Any, Optional, Callable, List, Tuple
+from typing import Dict, Any, Optional, List, Tuple
 from pydantic import BaseModel, Field
 import os
 import time
@@ -76,16 +76,25 @@ class OutcomeVerifier:
         return ExecutionOutcomeState.ATTEMPTED
 
     @classmethod
-    def resolve_sandbox_path(cls, target: str, sandbox_root: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
-        """Resolves target path within sandbox_root and ensures strict containment.
+    def resolve_sandbox_path(
+        cls,
+        target: str,
+        sandbox_root: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """Resolves target path within sandbox_root (or tenant sandbox) and ensures strict containment.
         Returns (canonical_path, error_reason). If path escapes sandbox, returns (None, error).
         """
+        from cdm.execution.tools.file_tool import get_default_sandbox_root, get_tenant_sandbox_dir
+
         if not target or not isinstance(target, str):
             return None, "Target path is empty or invalid."
 
-        raw_root = sandbox_root or os.getcwd()
+        raw_root = sandbox_root or get_default_sandbox_root()
+        if tenant_id:
+            raw_root = get_tenant_sandbox_dir(raw_root, tenant_id)
         try:
-            root_path = Path(raw_root).resolve(strict=False)
+            root_path = Path(os.path.realpath(raw_root)).resolve(strict=False)
         except Exception as e:
             return None, f"Failed to resolve sandbox root: {e}"
 
@@ -97,9 +106,9 @@ class OutcomeVerifier:
         target_obj = Path(target)
         try:
             if target_obj.is_absolute():
-                resolved_target = target_obj.resolve(strict=False)
+                resolved_target = Path(os.path.realpath(str(target_obj))).resolve(strict=False)
             else:
-                resolved_target = (root_path / target_obj).resolve(strict=False)
+                resolved_target = Path(os.path.realpath(str(root_path / target_obj))).resolve(strict=False)
         except Exception as e:
             return None, f"Failed to resolve target path: {e}"
 
@@ -129,6 +138,7 @@ class OutcomeVerifier:
         execution_output: Optional[Any] = None,
         world_state_metrics: Optional[Dict[str, Any]] = None,
         sandbox_root: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> VerificationResult:
         """Runs concrete ground-truth verification check."""
         check = spec.check_type.lower()
@@ -142,7 +152,7 @@ class OutcomeVerifier:
 
         # 1. Physical file existence
         if check == "file_exists":
-            full_path, path_err = cls.resolve_sandbox_path(spec.target, sandbox_root)
+            full_path, path_err = cls.resolve_sandbox_path(spec.target, sandbox_root, tenant_id=tenant_id)
             if path_err:
                 return VerificationResult(
                     verified=False,
@@ -164,7 +174,7 @@ class OutcomeVerifier:
 
         # 2. File content inspection
         elif check == "file_contains":
-            full_path, path_err = cls.resolve_sandbox_path(spec.target, sandbox_root)
+            full_path, path_err = cls.resolve_sandbox_path(spec.target, sandbox_root, tenant_id=tenant_id)
             if path_err:
                 return VerificationResult(
                     verified=False,

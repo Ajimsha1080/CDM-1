@@ -17,6 +17,8 @@ import threading
 from pathlib import Path
 import pytest
 
+pytestmark = pytest.mark.requires_weights
+
 from cdm.cognitive.state import (
     PerceptionResult,
     ContextFrame,
@@ -538,7 +540,7 @@ def test_runtime_state_survives_pause_and_resume():
             {"tool": "write_file", "arguments": {"path": "step2.txt", "content": "part2"}, "reason": "step 2", "claim_goal_met": False},
         ])
         loop1 = AgentControlLoop(llm_provider=llm, store=store1, sandbox_root=tmpdir)
-        run = loop1.create_run(goal="Two step run", task_description="Perform both steps", step_budget=5)
+        run = loop1.create_run(goal="Two step run", task_description="Perform both steps", step_budget=5, tenant_policies=["allow_sandbox_write"])
 
         # Execute Step 1
         run = loop1.step(run.run_id)
@@ -627,6 +629,7 @@ def test_full_integrated_cognitive_cycle_data_flow_trace():
             goal=user_goal,
             task_description=task_desc,
             tenant_id=tenant_id,
+            tenant_policies=["allow_sandbox_write"],
             verification_spec={
                 "check_type": "file_contains",
                 "target": "report.txt",
@@ -703,6 +706,7 @@ def test_intermediate_action_success_does_not_complete_task():
             goal="Complete two step deployment",
             task_description="Execute step 1 then finalize with step 2",
             tenant_id=tenant_id,
+            tenant_policies=["allow_sandbox_write"],
             verification_spec={
                 "check_type": "file_exists",
                 "target": "final_goal.txt",

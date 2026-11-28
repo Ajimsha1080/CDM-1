@@ -9,7 +9,7 @@ import re
 from cdm.cognitive.state import ContextFrame
 
 
-class ResolvedReference(BaseModel if False else object):
+class ResolvedReference:
     pass
 
 

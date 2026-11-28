@@ -16,6 +16,8 @@ import time
 import tempfile
 import pytest
 
+pytestmark = pytest.mark.requires_weights
+
 from cdm.cognitive.state import (
     GoalNode,
     WorldState,

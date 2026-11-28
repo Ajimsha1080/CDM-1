@@ -2,7 +2,7 @@
 Supports local models (Ollama, vLLM, LocalAI) and deterministic mock mode for testing.
 """
 
-from typing import List, Tuple, Optional, Dict, Any
+from typing import List, Tuple, Optional
 import os
 import time
 import json
@@ -77,15 +77,17 @@ class MockLLMProvider(BaseLLMProvider):
             last_msg = messages[-1].content if messages else ""
             if "repair" in last_msg.lower():
                 text = json.dumps({
-                    "action": "view_ticket",
-                    "arguments": {"ticket_id": "TICK-101"},
-                    "reasoning": "Repaired JSON following validation failure.",
+                    "tool": "read_file",
+                    "arguments": {"path": "TICK-101.txt"},
+                    "reason": "Repaired JSON following validation failure.",
+                    "claim_goal_met": False,
                 })
             else:
                 text = json.dumps({
-                    "action": "check_status",
-                    "arguments": {"resource": "payment_gateway"},
-                    "reasoning": "Inspecting operational health of payment system.",
+                    "tool": "read_file",
+                    "arguments": {"path": "status.txt"},
+                    "reason": "Inspecting operational health of payment system.",
+                    "claim_goal_met": False,
                 })
 
         in_tok = sum(len(m.content) for m in messages) // 4

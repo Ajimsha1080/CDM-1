@@ -1,5 +1,8 @@
 # CDM-1 End-to-End Verification Record
 
+> [!NOTE]
+> **Synthetic Data & Weights Disclosure**: Verification scenarios use synthetic data, and pretrained model weights (`model.safetensors`) are not included in this git repository (downloaded/trained separately or evaluated in rule-fallback mode during development).
+
 ## Environment Details
 - **Date / Timestamp**: 2026-11-09 15:57:28 +05:30
 - **Git Commit Baseline**: `8b1b57b`

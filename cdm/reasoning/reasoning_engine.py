@@ -3,7 +3,7 @@ Processes evidence, evaluates deterministic policy constraints, performs multi-s
 deductions, handles contradictions, and generates traceable proof graphs.
 """
 
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, List, Optional, Any
 from cdm.cognitive.state import ReasoningTrace, ReasoningStep, WorldState, ContextFrame
 
 

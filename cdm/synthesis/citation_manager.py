@@ -4,7 +4,7 @@ source identifiers, flags unsupported assertions, and guarantees that citations
 are never fabricated without verified backing records.
 """
 
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, List, Optional, Any
 import re
 import json
 from pydantic import BaseModel, Field

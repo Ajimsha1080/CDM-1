@@ -3,7 +3,7 @@ Tokenizes text using Hugging Face AutoTokenizer, normalizes structured features,
 and compiles candidate matrices, constraint masks, and explicit loss masks.
 """
 
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, Optional, Any
 import torch
 from transformers import AutoTokenizer
 from cdm.config.feature_schema import FeatureSchema

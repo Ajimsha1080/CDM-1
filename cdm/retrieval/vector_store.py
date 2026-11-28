@@ -31,12 +31,23 @@ class VectorRecord(BaseModel):
 class PersistentVectorStore:
     """Manages normalized dense vector representations with disk persistence."""
 
-    def __init__(self, dimension: int = 64, storage_path: Optional[str] = None):
+    def __init__(self, dimension: int = 64, storage_path: Optional[str] = None, embedder: Optional[Any] = None):
         self.dimension = dimension
         self.storage_path = storage_path
+        self.embedder = embedder
         self.records: Dict[str, VectorRecord] = {}
         if storage_path and os.path.exists(storage_path):
             self.load_from_disk(storage_path)
+
+    def _embed_text(self, text: str) -> Tuple[List[float], str]:
+        """Use mean-pooled ModernBERT embedder when loaded; fall back to labelled MD5 hash projection."""
+        if self.embedder is not None and getattr(self.embedder, "use_neural", False):
+            vec, mode = self.embedder.embed_with_metadata(text)
+            if mode == "transformer":
+                if len(vec) < self.dimension:
+                    vec = vec + [0.0] * (self.dimension - len(vec))
+                return vec[: self.dimension], "transformer_mean_pool"
+        return self._text_to_vector(text), "hash_fallback"
 
     def _text_to_vector(self, text: str) -> List[float]:
         """Deterministic dense projection vector from text tokens using hashlib.md5.
@@ -74,7 +85,14 @@ class PersistentVectorStore:
     ) -> str:
         """Indexes a document chunk with dense vector embedding and tenant isolation."""
         record_id = f"{doc_id}_v{len(self.records) + 1}"
-        vec = custom_vector or self._text_to_vector(f"{title} {content}")
+        if custom_vector is not None:
+            vec = custom_vector
+            emb_mode = "custom"
+        else:
+            vec, emb_mode = self._embed_text(f"{title} {content}")
+
+        rec_meta = dict(metadata or {})
+        rec_meta.setdefault("embedding_mode", emb_mode)
 
         record = VectorRecord(
             record_id=record_id,
@@ -85,7 +103,7 @@ class PersistentVectorStore:
             source_repository=source_repository,
             version=version,
             vector=vec,
-            metadata=metadata or {},
+            metadata=rec_meta,
             timestamp=time.time(),
         )
         self.records[record_id] = record
@@ -99,7 +117,7 @@ class PersistentVectorStore:
         tenant_id: Optional[str] = None,
     ) -> List[Tuple[float, VectorRecord]]:
         """Executes cosine similarity search over stored vectors with tenant isolation."""
-        q_vec = self._text_to_vector(query)
+        q_vec, _ = self._embed_text(query)
         scored: List[Tuple[float, VectorRecord]] = []
 
         for rec in self.records.values():

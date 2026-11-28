@@ -365,6 +365,55 @@ class FeedbackCollector:
                 return approved
             return None
 
+    def stage_feedback_dataset(
+        self,
+        output_path: str,
+        min_events: int = 1,
+        tenant_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Stage human-verified feedback events into a JSONL dataset for controlled retraining."""
+        batch = self.stage_approved_fine_tuning_batch(min_events=min_events, tenant_id=tenant_id)
+        if not batch:
+            return {
+                "staged": False,
+                "count": 0,
+                "output_path": output_path,
+                "reason": f"Fewer than {min_events} verified feedback event(s) available.",
+            }
+
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        written = 0
+        with open(output_path, "w", encoding="utf-8") as f:
+            for ev in batch:
+                target_bin = 1 if ev.decision_success else 0
+                if isinstance(ev.verified_target_label, dict) and "binary_decision" in ev.verified_target_label:
+                    target_bin = int(ev.verified_target_label["binary_decision"])
+                elif isinstance(ev.verified_target_label, int):
+                    target_bin = int(ev.verified_target_label)
+
+                record = {
+                    "example_id": f"FB-{ev.event_id}",
+                    "tenant_id": ev.tenant_id,
+                    "decision_id": ev.decision_id,
+                    "input_text": json.dumps(ev.predicted_decision, sort_keys=True),
+                    "structured_features": ev.verified_actual_outcome,
+                    "target_decision": {
+                        "binary_decision": target_bin,
+                        "selected_candidate_id": ev.predicted_decision.get("decision"),
+                    },
+                    "reviewer_id": ev.reviewer_id,
+                    "timestamp": ev.timestamp,
+                }
+                f.write(json.dumps(record) + "\n")
+                written += 1
+
+        return {
+            "staged": True,
+            "count": written,
+            "output_path": output_path,
+            "reason": "Staged verified feedback dataset.",
+        }
+
     def record_user_opinion(
         self,
         tenant_id: str,

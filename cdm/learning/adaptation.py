@@ -3,11 +3,10 @@ Enforces safety gates before fine-tuning, benchmark regression testing,
 model versioning, dataset staging from verified feedback, and atomic rollback capability.
 """
 
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, List, Any, Tuple
 import os
 import shutil
 import json
-import time
 
 
 class AdaptationGatekeeper:

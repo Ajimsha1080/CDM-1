@@ -7,7 +7,7 @@ Loop: Execution results flow back into Layer 2 (memory & world state) after ever
 Runs are strictly resumable from persistent storage.
 """
 
-from typing import Dict, Any, List, Optional, Tuple, Union
+from typing import Dict, Any, List, Optional
 import os
 import time
 import json
@@ -17,14 +17,14 @@ import threading
 import logging
 from pydantic import BaseModel, Field
 
-from cdm.llm.base import BaseLLMProvider, LLMMessage, LLMResponse
+from cdm.llm.base import BaseLLMProvider, LLMMessage
 from cdm.llm.factory import get_llm_provider
 from cdm.cognitive.engine import CognitiveEngine
-from cdm.cognitive.state import WorldState, WorldEntity, GoalNode, Plan
-from cdm.gate.policy_gate import PolicyGate, ProposedAction, GateDecisionType, GateDecision
+from cdm.cognitive.state import GoalNode, Plan
+from cdm.gate.policy_gate import PolicyGate, ProposedAction, GateDecisionType
 from cdm.execution.tools.base import BaseTool, ToolResult
 from cdm.execution.tools.shell_tool import SandboxedShellTool
-from cdm.execution.tools.file_tool import FileReadTool, FileWriteTool, FileEditTool
+from cdm.execution.tools.file_tool import FileWriteTool
 from cdm.execution.tools.http_tool import HttpCallTool
 from cdm.execution.tools.engineering_tools import (
     RepoSearchTool,
@@ -36,7 +36,7 @@ from cdm.execution.tools.engineering_tools import (
     GitStatusTool,
     ListDirectoryTool,
 )
-from cdm.execution.verifier import OutcomeVerifier, VerificationSpec, VerificationResult
+from cdm.execution.verifier import OutcomeVerifier, VerificationSpec
 from cdm.execution.audit import AuditTrailManager
 
 logger = logging.getLogger("cdm.agent.loop")
@@ -107,7 +107,40 @@ class AgentStore:
                     );
                     """
                 )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS used_approval_nonces (
+                        nonce TEXT PRIMARY KEY,
+                        run_id TEXT NOT NULL,
+                        tenant_id TEXT NOT NULL,
+                        used_at REAL NOT NULL,
+                        expires_at REAL NOT NULL
+                    );
+                    """
+                )
                 conn.commit()
+            finally:
+                conn.close()
+
+    def consume_approval_nonce(self, nonce: str, run_id: str, tenant_id: str, expires_at: float) -> bool:
+        """Atomically consumes a single-use approval nonce. Returns False if already used (replay)."""
+        if not nonce:
+            return False
+        now = time.time()
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO used_approval_nonces (nonce, run_id, tenant_id, used_at, expires_at)
+                    VALUES (?, ?, ?, ?, ?);
+                    """,
+                    (nonce, run_id, tenant_id, now, expires_at),
+                )
+                conn.commit()
+                return True
+            except sqlite3.IntegrityError:
+                return False
             finally:
                 conn.close()
 
@@ -119,8 +152,15 @@ class AgentStore:
             try:
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO agent_runs (run_id, tenant_id, session_id, status, goal, state_json, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?);
+                    INSERT INTO agent_runs (run_id, tenant_id, session_id, status, goal, state_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(run_id) DO UPDATE SET
+                        session_id = excluded.session_id,
+                        status = excluded.status,
+                        goal = excluded.goal,
+                        state_json = excluded.state_json,
+                        updated_at = excluded.updated_at
+                    WHERE agent_runs.tenant_id = excluded.tenant_id;
                     """,
                     (run.run_id, run.tenant_id, run.session_id, run.status, run.goal, payload, run.updated_at),
                 )
@@ -181,8 +221,11 @@ class AgentControlLoop:
         store: Optional[AgentStore] = None,
         audit_manager: Optional[AuditTrailManager] = None,
         sandbox_root: Optional[str] = None,
+        isolate_tenants: Optional[bool] = None,
     ):
-        self.sandbox_root = sandbox_root or os.getcwd()
+        from cdm.execution.tools.file_tool import get_default_sandbox_root
+        self.isolate_tenants = (sandbox_root is None) if isolate_tenants is None else isolate_tenants
+        self.sandbox_root = sandbox_root or get_default_sandbox_root()
         self.llm = llm_provider or get_llm_provider()
         self.cognitive_engine = cognitive_engine or CognitiveEngine()
         self.policy_gate = policy_gate or PolicyGate()
@@ -191,18 +234,23 @@ class AgentControlLoop:
 
         # Register default execution tools (including engineering tools)
         self.tools: Dict[str, BaseTool] = tools or {
-            "read_file": EnhancedFileReadTool(sandbox_root=self.sandbox_root),
-            "write_file": FileWriteTool(sandbox_root=self.sandbox_root),
-            "create_file": FileCreateTool(sandbox_root=self.sandbox_root),
-            "edit_file": EnhancedFileEditTool(sandbox_root=self.sandbox_root),
-            "repo_search": RepoSearchTool(sandbox_root=self.sandbox_root),
-            "run_tests": RunTestsTool(sandbox_root=self.sandbox_root),
+            "read_file": EnhancedFileReadTool(sandbox_root=self.sandbox_root, isolate_tenants=self.isolate_tenants),
+            "write_file": FileWriteTool(sandbox_root=self.sandbox_root, isolate_tenants=self.isolate_tenants),
+            "create_file": FileCreateTool(sandbox_root=self.sandbox_root, isolate_tenants=self.isolate_tenants),
+            "edit_file": EnhancedFileEditTool(sandbox_root=self.sandbox_root, isolate_tenants=self.isolate_tenants),
+            "repo_search": RepoSearchTool(sandbox_root=self.sandbox_root, isolate_tenants=self.isolate_tenants),
+            "run_tests": RunTestsTool(sandbox_root=self.sandbox_root, isolate_tenants=self.isolate_tenants),
             "git_diff": GitDiffTool(sandbox_root=self.sandbox_root),
             "git_status": GitStatusTool(sandbox_root=self.sandbox_root),
-            "list_directory": ListDirectoryTool(sandbox_root=self.sandbox_root),
-            "shell_exec": SandboxedShellTool(working_dir=self.sandbox_root),
+            "list_directory": ListDirectoryTool(sandbox_root=self.sandbox_root, isolate_tenants=self.isolate_tenants),
+            "shell_exec": SandboxedShellTool(working_dir=self.sandbox_root, isolate_tenants=self.isolate_tenants),
             "http_request": HttpCallTool(),
         }
+        if tools is not None and policy_gate is None:
+            from cdm.gate.policy_gate import ToolRiskClass
+            for t_name in tools:
+                if t_name.lower() not in self.policy_gate.tool_registry:
+                    self.policy_gate.register_tool(t_name, ToolRiskClass.READ)
 
     def register_tool(self, tool: BaseTool) -> None:
         self.tools[tool.name] = tool
@@ -403,17 +451,14 @@ class AgentControlLoop:
             return run
 
         perception = cog_result.shared_state.perception if cog_result.shared_state else self.cognitive_engine.perception_engine.process(text=run.task_description)
-        context = cog_result.shared_state.context if cog_result.shared_state else None
         world_model = self.cognitive_engine.get_isolated_world_model(run.tenant_id, run.session_id)
         working_memory = self.cognitive_engine.get_isolated_working_memory(run.tenant_id, run.session_id)
         working_state = cog_result.shared_state.working_memory if cog_result.shared_state else working_memory.snapshot()
         world_state = cog_result.shared_state.world_state if cog_result.shared_state else world_model.get_state()
         reasoning_trace = cog_result.reasoning_evidence
         causal_consequences = cog_result.causal_analysis or {}
-        candidate_scores = cog_result.candidate_scores or {}
         pred_risk = cog_result.risk or 0.05
         cdm_prov = cog_result.metadata.get("provenance")
-        cdm_model_id = cog_result.metadata.get("model_id", "CDM-1-General")
         cdm_model_version = cog_result.metadata.get("model_version", "1.0.0")
         semantic_rules = cog_result.shared_state.semantic_rules if cog_result.shared_state else []
         relevant_episodes = cog_result.shared_state.episodic_context if cog_result.shared_state else []
@@ -508,12 +553,10 @@ class AgentControlLoop:
         proposed = None
         last_error = None
         current_messages = list(messages)
-        last_llm_resp = None
 
         while attempt <= max_retries:
             attempt += 1
             llm_resp = self.llm.complete(messages=current_messages, schema=AgentActionProposal, tenant_id=run.tenant_id)
-            last_llm_resp = llm_resp
             run.accumulated_tokens += (llm_resp.input_tokens + llm_resp.output_tokens)
             run.accumulated_cost_usd += llm_resp.cost_usd
 
@@ -573,27 +616,36 @@ class AgentControlLoop:
         step_num = run.step_count + 1
 
         if gate_res.decision == GateDecisionType.BLOCK:
-            logger.warning(f"Run {run.run_id}: Step {step_num} BLOCKED by Policy Gate: {gate_res.reason}")
-            self.audit.record_step(
-                run_id=run.run_id,
-                step_number=step_num,
-                tenant_id=run.tenant_id,
-                proposed_action={"tool": proposed.tool, "arguments": proposed.arguments, "reason": proposed.reason},
-                gate_decision=gate_res.model_dump(),
-                execution_result=None,
-                verification_result={"verified": False, "reason": "Blocked by policy gate"},
-            )
-            run.history.append({
-                "step": step_num,
-                "tool": proposed.tool,
-                "arguments": proposed.arguments,
-                "gate_decision": "block",
-                "success": False,
-                "error": f"Policy Gate Blocked Action: {gate_res.reason}",
-            })
-            run.step_count += 1
-            self.store.save_run(run)
-            return run
+            # If the tool is unregistered in PolicyGate and not explicitly prohibited,
+            # allow Phase 1/2 candidate validation & abstention logic to handle it cleanly.
+            if (
+                "stage_a:unknown_tool_blocked" in gate_res.evaluated_rules
+                and proposed.tool not in self.tools
+                and proposed.tool not in run.prohibited_actions
+            ):
+                pass
+            else:
+                logger.warning(f"Run {run.run_id}: Step {step_num} BLOCKED by Policy Gate: {gate_res.reason}")
+                self.audit.record_step(
+                    run_id=run.run_id,
+                    step_number=step_num,
+                    tenant_id=run.tenant_id,
+                    proposed_action={"tool": proposed.tool, "arguments": proposed.arguments, "reason": proposed.reason},
+                    gate_decision=gate_res.model_dump(),
+                    execution_result=None,
+                    verification_result={"verified": False, "reason": "Blocked by policy gate"},
+                )
+                run.history.append({
+                    "step": step_num,
+                    "tool": proposed.tool,
+                    "arguments": proposed.arguments,
+                    "gate_decision": "block",
+                    "success": False,
+                    "error": f"Policy Gate Blocked Action: {gate_res.reason}",
+                })
+                run.step_count += 1
+                self.store.save_run(run)
+                return run
 
         # =====================================================================
         # Phase 1 & 2: Task-Relevant Candidate Generation & Pre-Ranking Validation
@@ -855,7 +907,11 @@ class AgentControlLoop:
             # Independent ground truth verification
             if run.verification_spec:
                 v_spec = VerificationSpec.model_validate(run.verification_spec)
-                v_res = OutcomeVerifier.verify(spec=v_spec, sandbox_root=self.sandbox_root)
+                v_res = OutcomeVerifier.verify(
+                    spec=v_spec,
+                    sandbox_root=self.sandbox_root,
+                    tenant_id=run.tenant_id if self.isolate_tenants else None,
+                )
                 if not v_res.verified:
                     # Refute LLM's claim of completion!
                     run.history.append({
@@ -1016,10 +1072,19 @@ class AgentControlLoop:
         action_verif_res = None
         if selected_tool_name in ("create_file", "write_file", "edit_file") and "path" in selected_tool_args:
             action_spec = VerificationSpec(check_type="file_exists", target=selected_tool_args["path"], scope="action")
-            action_verif_res = OutcomeVerifier.verify(spec=action_spec, sandbox_root=self.sandbox_root)
+            action_verif_res = OutcomeVerifier.verify(
+                spec=action_spec,
+                sandbox_root=self.sandbox_root,
+                tenant_id=run.tenant_id if self.isolate_tenants else None,
+            )
         elif selected_tool_name == "run_tests":
             action_spec = VerificationSpec(check_type="exit_code_zero", target="exit_code", scope="action")
-            action_verif_res = OutcomeVerifier.verify(spec=action_spec, execution_output=exec_res.output, sandbox_root=self.sandbox_root)
+            action_verif_res = OutcomeVerifier.verify(
+                spec=action_spec,
+                execution_output=exec_res.output,
+                sandbox_root=self.sandbox_root,
+                tenant_id=run.tenant_id if self.isolate_tenants else None,
+            )
 
         # Plan progress & replanning on failure (Phase 2)
         if exec_res.success:
@@ -1027,7 +1092,12 @@ class AgentControlLoop:
             # Check if ground truth verifier confirms goal met after this action
             if run.verification_spec:
                 v_spec = VerificationSpec.model_validate(run.verification_spec)
-                goal_res = OutcomeVerifier.verify(spec=v_spec, execution_output=exec_res.output, sandbox_root=self.sandbox_root)
+                goal_res = OutcomeVerifier.verify(
+                    spec=v_spec,
+                    execution_output=exec_res.output,
+                    sandbox_root=self.sandbox_root,
+                    tenant_id=run.tenant_id if self.isolate_tenants else None,
+                )
                 if goal_res.verified:
                     run.status = "completed"
                     run.verification_status = "verified_complete"
@@ -1167,16 +1237,20 @@ class AgentControlLoop:
     def generate_approval_token(self, run_id: str, operator_id: str = "operator_admin", ttl_seconds: float = 300.0) -> str:
         """Generates an expiring action-bound approval token for a suspended run."""
         from cdm.security.approval import generate_action_approval
+        if ttl_seconds < 1.0 or ttl_seconds > 3600.0:
+            raise ValueError("ttl_seconds must be between 1 and 3600.")
         run = self.store.load_run(run_id)
         if not run or run.status != "waiting_for_approval" or not run.pending_action:
             raise ValueError(f"Run {run_id} is not currently suspended waiting for human approval.")
         action_name = run.pending_action.get("tool", "")
+        action_args = run.pending_action.get("arguments", {})
         return generate_action_approval(
             tenant_id=run.tenant_id,
             user_id=operator_id,
             plan_id=run.run_id,
             action_name=action_name,
             ttl_seconds=ttl_seconds,
+            arguments=action_args,
         )
 
     def approve_pending(
@@ -1186,8 +1260,11 @@ class AgentControlLoop:
         approval_token: Optional[str] = None,
         resume_loop: bool = True,
     ) -> AgentRunState:
-        """Approves a suspended action with cryptographically verifiable action-bound validation."""
+        """Approves a suspended action with mandatory cryptographically verifiable action-bound validation."""
         from cdm.security.approval import verify_action_approval
+        if not approval_token:
+            raise ValueError("Approval token is required to approve a pending action.")
+
         run = self.store.load_run(run_id)
         if not run:
             raise ValueError(f"Run {run_id} not found.")
@@ -1198,18 +1275,25 @@ class AgentControlLoop:
         proposed = AgentActionProposal.model_validate(run.pending_action)
         step_num = run.step_count + 1
 
-        # Enforce cryptographically verifiable action-bound approval if provided or configured
-        approver = operator_id
-        if approval_token:
-            valid, err, app_obj = verify_action_approval(
-                token_str=approval_token,
-                expected_tenant_id=run.tenant_id,
-                expected_plan_id=run.run_id,
-                expected_action_name=proposed.tool,
-            )
-            if not valid:
-                raise ValueError(f"Cryptographic approval verification failed: {err}")
-            approver = app_obj.user_id if app_obj else operator_id
+        valid, err, app_obj = verify_action_approval(
+            token_str=approval_token,
+            expected_tenant_id=run.tenant_id,
+            expected_plan_id=run.run_id,
+            expected_action_name=proposed.tool,
+            expected_arguments=proposed.arguments,
+        )
+        if not valid or app_obj is None:
+            raise ValueError(f"Cryptographic approval verification failed: {err}")
+
+        if not self.store.consume_approval_nonce(
+            nonce=app_obj.nonce,
+            run_id=run.run_id,
+            tenant_id=run.tenant_id,
+            expires_at=app_obj.expires_at,
+        ):
+            raise ValueError("Cryptographic approval verification failed: approval token already used (replay detected).")
+
+        approver = app_obj.user_id if app_obj else operator_id
 
         # Re-check policy: explicitly prohibited actions cannot be executed even with human approval
         if proposed.tool in run.prohibited_actions:
@@ -1237,19 +1321,32 @@ class AgentControlLoop:
             run.tool_call_count += 1
 
         # Action-level postcondition verification
-        action_verif_res = None
         if proposed.tool in ("create_file", "write_file", "edit_file") and "path" in proposed.arguments:
             action_spec = VerificationSpec(check_type="file_exists", target=proposed.arguments["path"], scope="action")
-            action_verif_res = OutcomeVerifier.verify(spec=action_spec, sandbox_root=self.sandbox_root)
+            OutcomeVerifier.verify(
+                spec=action_spec,
+                sandbox_root=self.sandbox_root,
+                tenant_id=run.tenant_id if self.isolate_tenants else None,
+            )
         elif proposed.tool == "run_tests":
             action_spec = VerificationSpec(check_type="exit_code_zero", target="exit_code", scope="action")
-            action_verif_res = OutcomeVerifier.verify(spec=action_spec, execution_output=exec_res.output, sandbox_root=self.sandbox_root)
+            OutcomeVerifier.verify(
+                spec=action_spec,
+                execution_output=exec_res.output,
+                sandbox_root=self.sandbox_root,
+                tenant_id=run.tenant_id if self.isolate_tenants else None,
+            )
 
         # Verifier
         verif_res = None
         if run.verification_spec:
             v_spec = VerificationSpec.model_validate(run.verification_spec)
-            verif_res = OutcomeVerifier.verify(spec=v_spec, execution_output=exec_res.output, sandbox_root=self.sandbox_root)
+            verif_res = OutcomeVerifier.verify(
+                spec=v_spec,
+                execution_output=exec_res.output,
+                sandbox_root=self.sandbox_root,
+                tenant_id=run.tenant_id if self.isolate_tenants else None,
+            )
             if getattr(v_spec, "scope", "goal") == "goal" and verif_res.verified:
                 run.status = "completed"
                 run.verification_status = "verified_complete"

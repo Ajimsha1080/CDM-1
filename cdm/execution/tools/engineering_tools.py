@@ -5,27 +5,27 @@ enforce path jail restrictions, return structured output envelopes, truncate lar
 and never raise uncaught exceptions into the control loop.
 """
 
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional
 import os
 import re
 import subprocess
-from pathlib import Path
 
 from cdm.execution.tools.base import BaseTool
-from cdm.execution.tools.file_tool import _resolve_sandbox_path
+from cdm.execution.tools.file_tool import _resolve_sandbox_path, get_default_sandbox_root
 
 
 class RepoSearchTool(BaseTool):
     """ripgrep/grep-style text and regex search tool across repository files."""
 
-    def __init__(self, sandbox_root: Optional[str] = None, max_results: int = 50, max_file_size: int = 1048576):
+    def __init__(self, sandbox_root: Optional[str] = None, max_results: int = 50, max_file_size: int = 1048576, isolate_tenants: bool = False):
         super().__init__(
             name="repo_search",
             description="Searches for a text pattern or regex across files in the repository. Returns matching files, line numbers, and contents.",
         )
-        self.sandbox_root = sandbox_root or os.getcwd()
+        self.sandbox_root = sandbox_root or get_default_sandbox_root()
         self.max_results = max_results
         self.max_file_size = max_file_size
+        self.isolate_tenants = isolate_tenants
 
     def validate_args(self, args: Dict[str, Any]) -> Optional[str]:
         base_err = super().validate_args(args)
@@ -45,7 +45,7 @@ class RepoSearchTool(BaseTool):
         case_sensitive = args.get("case_sensitive", True)
         limit = min(int(args.get("max_results", self.max_results)), 200)
 
-        search_dir = _resolve_sandbox_path(subpath, self.sandbox_root)
+        search_dir = _resolve_sandbox_path(subpath, self.sandbox_root, tenant_id=tenant_id if self.isolate_tenants else None)
         if not os.path.isdir(search_dir):
             raise FileNotFoundError(f"Search directory not found: {subpath or '.'}")
 
@@ -107,14 +107,15 @@ class RepoSearchTool(BaseTool):
 class EnhancedFileReadTool(BaseTool):
     """File reading tool with line range slicing and bounded output."""
 
-    def __init__(self, sandbox_root: Optional[str] = None, max_lines: int = 500, max_bytes: int = 65536):
+    def __init__(self, sandbox_root: Optional[str] = None, max_lines: int = 500, max_bytes: int = 65536, isolate_tenants: bool = False):
         super().__init__(
             name="read_file",
             description="Reads text content of a file within the sandbox, supporting start_line and end_line slicing.",
         )
-        self.sandbox_root = sandbox_root or os.getcwd()
+        self.sandbox_root = sandbox_root or get_default_sandbox_root()
         self.max_lines = max_lines
         self.max_bytes = max_bytes
+        self.isolate_tenants = isolate_tenants
 
     def validate_args(self, args: Dict[str, Any]) -> Optional[str]:
         base_err = super().validate_args(args)
@@ -129,7 +130,7 @@ class EnhancedFileReadTool(BaseTool):
         if not path:
             raise ValueError("Parameter 'path' is required.")
 
-        target = _resolve_sandbox_path(path, self.sandbox_root)
+        target = _resolve_sandbox_path(path, self.sandbox_root, tenant_id=tenant_id if self.isolate_tenants else None)
         if not os.path.isfile(target):
             raise FileNotFoundError(f"File not found: {path}")
 
@@ -170,12 +171,13 @@ class EnhancedFileReadTool(BaseTool):
 class EnhancedFileEditTool(BaseTool):
     """Exact string replacement tool with count verification."""
 
-    def __init__(self, sandbox_root: Optional[str] = None):
+    def __init__(self, sandbox_root: Optional[str] = None, isolate_tenants: bool = False):
         super().__init__(
             name="edit_file",
             description="Performs exact string replacement in a file within the sandbox.",
         )
-        self.sandbox_root = sandbox_root or os.getcwd()
+        self.sandbox_root = sandbox_root or get_default_sandbox_root()
+        self.isolate_tenants = isolate_tenants
 
     def validate_args(self, args: Dict[str, Any]) -> Optional[str]:
         base_err = super().validate_args(args)
@@ -197,7 +199,7 @@ class EnhancedFileEditTool(BaseTool):
         if not path or old_str is None or new_str is None:
             raise ValueError("Parameters 'path', 'old_str', and 'new_str' are required.")
 
-        target = _resolve_sandbox_path(path, self.sandbox_root)
+        target = _resolve_sandbox_path(path, self.sandbox_root, tenant_id=tenant_id if self.isolate_tenants else None)
         if not os.path.isfile(target):
             raise FileNotFoundError(f"File not found: {path}")
 
@@ -224,12 +226,13 @@ class EnhancedFileEditTool(BaseTool):
 class FileCreateTool(BaseTool):
     """File creation tool with automatic parent directory creation."""
 
-    def __init__(self, sandbox_root: Optional[str] = None):
+    def __init__(self, sandbox_root: Optional[str] = None, isolate_tenants: bool = False):
         super().__init__(
             name="create_file",
             description="Creates a new file or overwrites an existing file in the sandbox.",
         )
-        self.sandbox_root = sandbox_root or os.getcwd()
+        self.sandbox_root = sandbox_root or get_default_sandbox_root()
+        self.isolate_tenants = isolate_tenants
 
     def validate_args(self, args: Dict[str, Any]) -> Optional[str]:
         base_err = super().validate_args(args)
@@ -246,7 +249,7 @@ class FileCreateTool(BaseTool):
         if not path:
             raise ValueError("Parameter 'path' is required.")
 
-        target = _resolve_sandbox_path(path, self.sandbox_root)
+        target = _resolve_sandbox_path(path, self.sandbox_root, tenant_id=tenant_id if self.isolate_tenants else None)
         os.makedirs(os.path.dirname(target), exist_ok=True)
 
         with open(target, "w", encoding="utf-8") as f:
@@ -266,17 +269,24 @@ class RunTestsTool(BaseTool):
         self,
         sandbox_root: Optional[str] = None,
         default_timeout: float = 60.0,
-        container_id: Optional[str] = None,
         allow_host: bool = False,
+        enabled: Optional[bool] = None,
+        image: Optional[str] = None,
+        isolate_tenants: bool = False,
     ):
         super().__init__(
             name="run_tests",
             description="Runs a test command in the repository inside a sandbox container and returns a structured failure summary.",
         )
-        self.sandbox_root = sandbox_root or os.getcwd()
+        from cdm.execution.tools.shell_tool import PINNED_SANDBOX_IMAGE
+        self.sandbox_root = sandbox_root or get_default_sandbox_root()
         self.default_timeout = min(default_timeout, 300.0)
-        self.container_id = container_id
         self.allow_host = allow_host
+        self.enabled = enabled
+        self.image = image or os.getenv("CDM_SANDBOX_IMAGE", PINNED_SANDBOX_IMAGE)
+        if "@sha256:" not in self.image:
+            raise ValueError(f"Sandbox image '{self.image}' must be pinned by sha256 digest.")
+        self.isolate_tenants = isolate_tenants
 
     _docker_cached: Optional[bool] = None
 
@@ -297,13 +307,31 @@ class RunTestsTool(BaseTool):
             RunTestsTool._docker_cached = False
         return RunTestsTool._docker_cached
 
+    def validate_args(self, args: Dict[str, Any]) -> Optional[str]:
+        base_err = super().validate_args(args)
+        if base_err:
+            return base_err
+        if "container_id" in args and args["container_id"] is not None:
+            return "Security violation: 'container_id' argument is forbidden (cannot exec into host containers)."
+        cmd = args.get("test_command") or args.get("command")
+        if not cmd or not isinstance(cmd, str):
+            return "Parameter 'test_command' is required and must be a non-empty string."
+        return None
+
+    def _is_enabled(self) -> bool:
+        if self.enabled is not None:
+            return bool(self.enabled)
+        return os.getenv("CDM_SHELL_TOOL_ENABLED", "false").lower() in ("true", "1", "yes")
+
     def _run(self, args: Dict[str, Any], tenant_id: str) -> Dict[str, Any]:
+        if "container_id" in args and args["container_id"] is not None:
+            raise PermissionError("Security violation: 'container_id' argument is forbidden.")
+
         test_command = args.get("test_command") or args.get("command")
         if not test_command or not isinstance(test_command, str):
             raise ValueError("Parameter 'test_command' is required and must be a string.")
 
         timeout = min(float(args.get("timeout_seconds", self.default_timeout)), 300.0)
-        target_container = args.get("container_id", self.container_id)
 
         # Enforce sandbox container execution: refuse to run on host without container unless allow_host is True
         docker_available = self.is_docker_available()
@@ -312,28 +340,39 @@ class RunTestsTool(BaseTool):
                 "Docker is unavailable: tests must run inside a sandbox container and never on the host."
             )
 
+        if not self.allow_host and not self._is_enabled():
+            raise PermissionError(
+                "RunTestsTool is disabled by default. Enable via CDM_SHELL_TOOL_ENABLED=true."
+            )
+
+        import shlex
+        import uuid
+        container_name = f"cdm-test-{uuid.uuid4().hex[:12]}"
+
         try:
-            if target_container:
-                # Execute inside running container
-                cmd = ["docker", "exec", target_container, "sh", "-c", test_command]
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                    shell=False,
-                )
-            elif docker_available:
-                # Execute inside temporary container mounted to sandbox root
-                mount_path = os.path.abspath(self.sandbox_root).replace("\\", "/")
+            if docker_available:
+                if self.isolate_tenants:
+                    from cdm.execution.tools.file_tool import get_tenant_sandbox_dir
+                    target_dir = get_tenant_sandbox_dir(self.sandbox_root, tenant_id)
+                else:
+                    target_dir = os.path.abspath(self.sandbox_root)
+                mount_path = os.path.abspath(target_dir).replace("\\", "/")
                 cmd = [
-                    "docker", "run", "--rm",
-                    "-v", f"{mount_path}:/workspace",
-                    "-w", "/workspace",
+                    "docker", "run",
+                    "--name", container_name,
+                    "--rm",
                     "--network", "none",
+                    "--read-only",
+                    "--user", "65534:65534",
                     "--cap-drop", "ALL",
                     "--security-opt", "no-new-privileges",
-                    "alpine:latest",
+                    "--pids-limit=128",
+                    "--memory", "512m",
+                    "--cpus=1",
+                    "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+                    "-v", f"{mount_path}:/workspace",
+                    "-w", "/workspace",
+                    self.image,
                     "sh", "-c", test_command,
                 ]
                 proc = subprocess.run(
@@ -344,10 +383,11 @@ class RunTestsTool(BaseTool):
                     shell=False,
                 )
             else:
-                # Explicit allow_host mode (e.g. for mock unit tests)
+                # Explicit allow_host mode (e.g. for mock unit tests) - never shell=True
+                cmd_list = shlex.split(test_command)
                 proc = subprocess.run(
-                    test_command,
-                    shell=True,
+                    cmd_list,
+                    shell=False,
                     cwd=self.sandbox_root,
                     capture_output=True,
                     text=True,
@@ -362,8 +402,8 @@ class RunTestsTool(BaseTool):
             failure_summary = ""
             if not passed:
                 error_lines = [
-                    l for l in (stdout + "\n" + stderr).splitlines()
-                    if any(kw in l for kw in ("FAILED", "ERROR", "AssertionError", "Traceback", "Exception", "SyntaxError"))
+                    line for line in (stdout + "\n" + stderr).splitlines()
+                    if any(kw in line for kw in ("FAILED", "ERROR", "AssertionError", "Traceback", "Exception", "SyntaxError"))
                 ]
                 failure_summary = "\n".join(error_lines[:30])
 
@@ -377,6 +417,8 @@ class RunTestsTool(BaseTool):
                 "timed_out": False,
             }
         except subprocess.TimeoutExpired:
+            if docker_available:
+                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=5.0, shell=False)
             return {
                 "test_command": test_command,
                 "exit_code": -1,
@@ -386,6 +428,10 @@ class RunTestsTool(BaseTool):
                 "stderr_trimmed": f"Timed out after {timeout}s",
                 "timed_out": True,
             }
+        except Exception:
+            if docker_available:
+                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=5.0, shell=False)
+            raise
 
 
 class GitDiffTool(BaseTool):
@@ -396,7 +442,7 @@ class GitDiffTool(BaseTool):
             name="git_diff",
             description="Returns git diff output of changes made in the repository.",
         )
-        self.sandbox_root = sandbox_root or os.getcwd()
+        self.sandbox_root = sandbox_root or get_default_sandbox_root()
 
     def _run(self, args: Dict[str, Any], tenant_id: str) -> Dict[str, Any]:
         subpath = args.get("path")
@@ -441,7 +487,7 @@ class GitStatusTool(BaseTool):
             name="git_status",
             description="Returns porcelain git status of modified, staged, and untracked files.",
         )
-        self.sandbox_root = sandbox_root or os.getcwd()
+        self.sandbox_root = sandbox_root or get_default_sandbox_root()
 
     def _run(self, args: Dict[str, Any], tenant_id: str) -> Dict[str, Any]:
         try:
@@ -483,20 +529,21 @@ class GitStatusTool(BaseTool):
 class ListDirectoryTool(BaseTool):
     """Lists files and directories with depth and entry count limits."""
 
-    def __init__(self, sandbox_root: Optional[str] = None, default_limit: int = 100):
+    def __init__(self, sandbox_root: Optional[str] = None, default_limit: int = 100, isolate_tenants: bool = False):
         super().__init__(
             name="list_directory",
             description="Lists contents of a directory in the sandbox with depth and count bounds.",
         )
-        self.sandbox_root = sandbox_root or os.getcwd()
+        self.sandbox_root = sandbox_root or get_default_sandbox_root()
         self.default_limit = default_limit
+        self.isolate_tenants = isolate_tenants
 
     def _run(self, args: Dict[str, Any], tenant_id: str) -> Dict[str, Any]:
         subpath = args.get("path", ".")
         max_depth = min(int(args.get("max_depth", 2)), 5)
         limit = min(int(args.get("limit", self.default_limit)), 200)
 
-        target_dir = _resolve_sandbox_path(subpath, self.sandbox_root)
+        target_dir = _resolve_sandbox_path(subpath, self.sandbox_root, tenant_id=tenant_id if self.isolate_tenants else None)
         if not os.path.isdir(target_dir):
             raise FileNotFoundError(f"Directory not found: {subpath}")
 

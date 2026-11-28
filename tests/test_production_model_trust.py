@@ -9,6 +9,8 @@ Validates:
 
 import os
 import pytest
+
+pytestmark = pytest.mark.requires_weights
 import torch
 
 from cdm.cognitive.engine import CognitiveEngine

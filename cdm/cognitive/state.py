@@ -3,7 +3,7 @@ Provides strict Pydantic v2 data models for inter-module communication across
 Perception, Context, Memory, World Model, Reasoning, Planning, CDM-1 Decisions, and Metacognition.
 """
 
-from typing import Dict, List, Optional, Any, Union
+from typing import Dict, List, Optional, Any
 from enum import Enum
 import time
 import uuid

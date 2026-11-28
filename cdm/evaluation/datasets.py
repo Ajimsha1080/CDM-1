@@ -10,8 +10,6 @@ Defines standardized evaluation corpora across all 8 cognitive capability dimens
 8. Integrated Cognitive (End-to-end multi-turn operational scenarios)
 """
 
-from typing import Dict, List, Any, Optional
-from pydantic import BaseModel, Field
 
 
 # =========================================================================

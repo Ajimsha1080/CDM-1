@@ -8,7 +8,7 @@ from typing import Optional, Dict, Any
 import os
 import torch
 import torch.nn as nn
-from transformers import AutoModel, AutoTokenizer, AutoConfig
+from transformers import AutoModel
 from cdm.config.model_config import LanguageEncoderConfig
 
 

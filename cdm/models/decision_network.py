@@ -3,7 +3,7 @@ Houses independent output decision heads: Binary (YES/NO), Continuous Scoring,
 Priority Classification, Risk Categorization, Calibrated Confidence, and Abstention Logic.
 """
 
-from typing import Dict, Optional, Tuple, Any
+from typing import Dict, Optional, Any
 import torch
 import torch.nn as nn
 import torch.nn.functional as F

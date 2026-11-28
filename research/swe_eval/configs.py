@@ -118,7 +118,7 @@ def build_configured_loop(
             "read_file": EnhancedFileReadTool(sandbox_root=sandbox_root),
             "edit_file": EnhancedFileEditTool(sandbox_root=sandbox_root),
             "create_file": FileCreateTool(sandbox_root=sandbox_root),
-            "run_tests": RunTestsTool(sandbox_root=sandbox_root, container_id=container_id),
+            "run_tests": RunTestsTool(sandbox_root=sandbox_root),
             "git_diff": GitDiffTool(sandbox_root=sandbox_root),
             "git_status": GitStatusTool(sandbox_root=sandbox_root),
             "list_directory": ListDirectoryTool(sandbox_root=sandbox_root),

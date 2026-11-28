@@ -2,7 +2,7 @@
 Manages unique session creation, tenant/user isolation, and conversation context lifecycle.
 """
 
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, List, Optional, Any
 import time
 import os
 import json
@@ -48,7 +48,7 @@ class SessionManager:
                 with conn:
                     conn.execute("""
                         CREATE TABLE IF NOT EXISTS conversation_sessions (
-                            session_id TEXT PRIMARY KEY,
+                            session_id TEXT NOT NULL,
                             tenant_id TEXT NOT NULL,
                             user_id TEXT NOT NULL,
                             title TEXT NOT NULL,
@@ -57,9 +57,42 @@ class SessionManager:
                             turn_count INTEGER NOT NULL DEFAULT 0,
                             goals_json TEXT NOT NULL DEFAULT '[]',
                             constraints_json TEXT NOT NULL DEFAULT '[]',
-                            metadata_json TEXT NOT NULL DEFAULT '{}'
+                            metadata_json TEXT NOT NULL DEFAULT '{}',
+                            PRIMARY KEY (tenant_id, session_id)
                         );
                     """)
+                    # Data-preserving migration from legacy single-column PK (session_id)
+                    cols = conn.execute("PRAGMA table_info(conversation_sessions);").fetchall()
+                    pk_cols = [c["name"] for c in cols if c["pk"] > 0]
+                    if pk_cols == ["session_id"]:
+                        conn.execute("""
+                            CREATE TABLE conversation_sessions_new (
+                                session_id TEXT NOT NULL,
+                                tenant_id TEXT NOT NULL,
+                                user_id TEXT NOT NULL,
+                                title TEXT NOT NULL,
+                                created_at REAL NOT NULL,
+                                updated_at REAL NOT NULL,
+                                turn_count INTEGER NOT NULL DEFAULT 0,
+                                goals_json TEXT NOT NULL DEFAULT '[]',
+                                constraints_json TEXT NOT NULL DEFAULT '[]',
+                                metadata_json TEXT NOT NULL DEFAULT '{}',
+                                PRIMARY KEY (tenant_id, session_id)
+                            );
+                        """)
+                        conn.execute("""
+                            INSERT OR IGNORE INTO conversation_sessions_new (
+                                session_id, tenant_id, user_id, title,
+                                created_at, updated_at, turn_count,
+                                goals_json, constraints_json, metadata_json
+                            )
+                            SELECT session_id, tenant_id, user_id, title,
+                                   created_at, updated_at, turn_count,
+                                   goals_json, constraints_json, metadata_json
+                            FROM conversation_sessions;
+                        """)
+                        conn.execute("DROP TABLE conversation_sessions;")
+                        conn.execute("ALTER TABLE conversation_sessions_new RENAME TO conversation_sessions;")
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_tenant ON conversation_sessions (tenant_id);")
             finally:
                 conn.close()
@@ -99,11 +132,18 @@ class SessionManager:
             try:
                 with conn:
                     conn.execute("""
-                        INSERT OR REPLACE INTO conversation_sessions (
+                        INSERT INTO conversation_sessions (
                             session_id, tenant_id, user_id, title,
                             created_at, updated_at, turn_count,
                             goals_json, constraints_json, metadata_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(tenant_id, session_id) DO UPDATE SET
+                            user_id = excluded.user_id,
+                            title = excluded.title,
+                            updated_at = excluded.updated_at,
+                            goals_json = excluded.goals_json,
+                            constraints_json = excluded.constraints_json,
+                            metadata_json = excluded.metadata_json;
                     """, (
                         s_id, tenant_id, user_id, title,
                         now, now, 0,

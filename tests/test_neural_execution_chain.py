@@ -13,6 +13,8 @@ import os
 import sys
 import json
 import pytest
+
+pytestmark = pytest.mark.requires_weights
 import torch
 import numpy as np
 
@@ -221,7 +223,7 @@ def test_independent_evaluation_on_unseen_data():
     """Requirement 7: Verify performance across unseen test examples."""
     from cdm.data.curated_corpus import load_dataset_from_disk
     test_data = load_dataset_from_disk("datasets/test.jsonl")
-    assert len(test_data) == 58, f"Expected 58 test records, got {len(test_data)}"
+    assert len(test_data) == 150, f"Expected 150 test records, got {len(test_data)}"
 
     decision_model = CognitiveDecisionModel.from_pretrained(MODEL_DIR, local_files_only=True)
     correct_choices = 0

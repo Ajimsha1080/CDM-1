@@ -157,7 +157,6 @@ class CognitiveEvaluator:
         )
 
         # 8. Planning Consistency
-        plan_consistent = result.verification.get("checks", [{}])
         p_score = 1.0 if result.verification.get("verified", False) or result.abstain else 0.5
         metrics["planning_consistency"] = MetricScore(
             name="Planning Consistency",

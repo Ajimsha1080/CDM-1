@@ -46,6 +46,8 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -68,6 +70,8 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -80,6 +84,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-lock.txt
           pip install -e .
+
+      - name: Check Dataset Split Leakage
+        run: |
+          python scripts/check_leakage.py
 
       - name: Run Full Test Suite (Zero Skips Enforced)
         env:
@@ -95,6 +103,8 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -122,6 +132,8 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -160,6 +172,8 @@ jobs:
           docker build -t cdm-1-api:latest .
 
       - name: Start Service via Docker Compose
+        env:
+          CDM_HMAC_SECRET: ci-ephemeral-hmac-secret-at-least-32-bytes-long
         run: |
           docker compose up -d
 
@@ -212,7 +226,7 @@ jobs:
           echo "=== 2. Call POST /v1/decisions with Real Key ==="
           DEC_STATUS=$(curl -s -o /tmp/dec_resp.json -w "%{http_code}" -X POST http://localhost:8000/v1/decisions \
             -H "Content-Type: application/json" \
-            -H "X-API-Key: $RAW_KEY" \
+            -H "Authorization: Bearer $RAW_KEY" \
             -d '{"text": "Customer requests refund for item arrived shattered in delivery", "structured_features": {"monetary_value": 24.50, "urgency_level": "medium"}}')
           cat /tmp/dec_resp.json
           echo ""
@@ -225,7 +239,7 @@ jobs:
           echo "=== 3. Call POST /v1/agent/runs with Mock LLM ==="
           RUN_STATUS=$(curl -s -o /tmp/run_resp.json -w "%{http_code}" -X POST http://localhost:8000/v1/agent/runs \
             -H "Content-Type: application/json" \
-            -H "X-API-Key: $RAW_KEY" \
+            -H "Authorization: Bearer $RAW_KEY" \
             -d '{"goal": "Process customer support ticket", "task_description": "Check order status and respond", "auto_run": true}')
           cat /tmp/run_resp.json
           echo ""

@@ -334,16 +334,16 @@ def test_blocker5_independent_benchmark_and_dataset_provenance():
 
     # Validate accounting
     assert manifest["dataset_version"] == "2.0.0"
-    assert manifest["split_counts"]["train"] == 210
-    assert manifest["split_counts"]["validation"] == 40
-    assert manifest["split_counts"]["test"] == 58
+    assert manifest["split_counts"]["train"] == 308
+    assert manifest["split_counts"]["validation"] == 150
+    assert manifest["split_counts"]["test"] == 150
     assert manifest["split_counts"]["heldout_domain_test"] == 8
 
     # Provenance accounting: transparent disclosure of real vs synthetic
     provenance = manifest["provenance_breakdown"]
     assert provenance["externally_sourced_real"] == 8
-    assert provenance["curated_synthetic"] == 300
-    assert provenance["externally_sourced_real"] + provenance["curated_synthetic"] == 308
+    assert provenance["curated_synthetic"] == 600
+    assert provenance["externally_sourced_real"] + provenance["curated_synthetic"] == 608
 
     # Verify benchmark results JSON exists and contains explicit data notice and reproducibility provenance
     bench_results_path = "research/benchmarks/benchmark_results.json"
@@ -404,7 +404,7 @@ def test_blocker3_missing_scores_represented_explicitly_and_provenance_complete(
             store=store,
             sandbox_root=tmpdir,
         )
-        run = loop.create_run(goal="Create test file", task_description="Write test file", tenant_id="tenant_prov_test")
+        run = loop.create_run(goal="Create test file", task_description="Write test file", tenant_id="tenant_prov_test", tenant_policies=["allow_sandbox_write"])
         stepped = loop.step(run.run_id)
 
         last_step = stepped.history[-1]
@@ -478,6 +478,7 @@ def test_blocker5_twelve_decision_reliability_conditions_verified():
             goal="Write output file",
             task_description="Execute valid file write operation",
             tenant_id="tenant_twelve_conditions",
+            tenant_policies=["allow_sandbox_write"],
         )
 
         stepped = loop.step(run.run_id)

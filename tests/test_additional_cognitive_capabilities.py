@@ -20,6 +20,8 @@ import json
 import time
 import tempfile
 import pytest
+
+pytestmark = pytest.mark.requires_weights
 from fastapi.testclient import TestClient
 
 from cdm.cognitive.engine import CognitiveEngine

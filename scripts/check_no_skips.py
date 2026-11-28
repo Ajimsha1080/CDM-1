@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Zero-skips verification gate: Parses pytest JUnit XML output and enforces
-that zero tests were skipped. Exits 1 if any test was skipped, 0 otherwise.
+"""Zero-skips & zero-failures verification gate: Parses pytest JUnit XML output and enforces
+that zero tests were skipped, failed, or errored (including collection errors).
 """
 
 import sys
@@ -22,30 +22,65 @@ def check_no_skips(xml_path: str) -> int:
         return 1
 
     skipped_tests = []
+    failed_tests = []
+    errored_tests = []
     total_tests = 0
+    suite_errors = 0
+    suite_failures = 0
 
-    # Handle both <testsuites> root or single <testsuite> root
     suites = root.findall(".//testsuite") if root.tag == "testsuites" else [root]
     for suite in suites:
         total_tests += int(suite.attrib.get("tests", 0))
+        suite_errors += int(suite.attrib.get("errors", 0))
+        suite_failures += int(suite.attrib.get("failures", 0))
 
     for testcase in root.findall(".//testcase"):
+        classname = testcase.attrib.get("classname", "")
+        name = testcase.attrib.get("name", "")
+        fqn = f"{classname}::{name}"
+
         skipped_elem = testcase.find("skipped")
         if skipped_elem is not None:
-            classname = testcase.attrib.get("classname", "")
-            name = testcase.attrib.get("name", "")
             message = skipped_elem.attrib.get("message", "") or skipped_elem.text or "No message"
-            skipped_tests.append((f"{classname}::{name}", message.strip()))
+            skipped_tests.append((fqn, message.strip()))
+
+        failure_elem = testcase.find("failure")
+        if failure_elem is not None:
+            message = failure_elem.attrib.get("message", "") or failure_elem.text or "Failure"
+            failed_tests.append((fqn, message.strip()))
+
+        error_elem = testcase.find("error")
+        if error_elem is not None:
+            message = error_elem.attrib.get("message", "") or error_elem.text or "Error"
+            errored_tests.append((fqn, message.strip()))
+
+    failed = False
+    if total_tests == 0 and suite_errors == 0 and suite_failures == 0:
+        print("[-] GATE FAILED: 0 tests collected.", file=sys.stderr)
+        failed = True
+
+    if suite_errors > 0 or errored_tests:
+        print(f"\n[-] GATE FAILED: Found {max(suite_errors, len(errored_tests))} error(s) (including collection errors):", file=sys.stderr)
+        for name, msg in errored_tests:
+            print(f"    - {name}: {msg}", file=sys.stderr)
+        failed = True
+
+    if suite_failures > 0 or failed_tests:
+        print(f"\n[-] GATE FAILED: Found {max(suite_failures, len(failed_tests))} failure(s):", file=sys.stderr)
+        for name, msg in failed_tests:
+            print(f"    - {name}: {msg}", file=sys.stderr)
+        failed = True
 
     if skipped_tests:
         print(f"\n[-] ZERO-SKIPS GATE FAILED: Found {len(skipped_tests)} skipped test(s):", file=sys.stderr)
         for name, msg in skipped_tests:
             print(f"    - {name}: {msg}", file=sys.stderr)
-        print("\nAll tests in CI must either run and pass or be cleanly filtered via markers.", file=sys.stderr)
-        print("Bare pytest.skip calls are prohibited in CI runs.\n", file=sys.stderr)
+        failed = True
+
+    if failed:
         return 1
 
-    print(f"[+] ZERO-SKIPS GATE PASSED: 0 skipped tests out of {total_tests} executed tests in {path.name}.")
+    print(f"[+] TEST GATE PASSED: 0 skipped, 0 failed, 0 errors out of {total_tests} executed tests in {path.name}.")
     return 0
 
 

@@ -4,6 +4,7 @@ predictive forward outcomes, risk estimation, and multi-head decisions.
 Logs every individual loss and ensures candidate scorer receives gradient updates.
 """
 
+from typing import List, Dict, Any, Optional, Tuple
 import os
 import sys
 import json

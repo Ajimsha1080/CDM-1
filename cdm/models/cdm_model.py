@@ -3,9 +3,8 @@ Integrates Language Encoder, Structured Feature Encoder, Cognitive Fusion,
 Predictive Network, Multi-Head Decision Network, and Candidate Selection Scorer.
 """
 
-from typing import Dict, List, Optional, Tuple, Any, Union
+from typing import Dict, Optional, Tuple, Any
 import os
-import sys
 import time
 import shutil
 import json
@@ -16,7 +15,6 @@ from safetensors.torch import save_file, load_file
 from safetensors import safe_open
 
 from cdm.config.model_config import CDMModelConfig
-from cdm.config.feature_schema import FeatureSchema
 from cdm.models.language_encoder import LanguageEncoder
 from cdm.models.structured_encoder import StructuredFeatureEncoder
 from cdm.models.fusion import CognitiveFusion
@@ -323,7 +321,6 @@ class CDMModel(nn.Module):
         if outputs.get("predictive") and outputs["predictive"].get("candidate_binary_outcome_logits") is not None:
             cand_bin_logits = outputs["predictive"]["candidate_binary_outcome_logits"]  # [B, K, 1]
             cand_risk_preds = outputs["predictive"].get("candidate_estimated_risk")        # [B, K, 1]
-            cand_num_preds = outputs["predictive"].get("candidate_numeric_outcome")        # [B, K, 1]
 
             # (a) Per-candidate binary outcome supervision
             if "candidate_binary_targets" in targets and targets["candidate_binary_targets"] is not None:

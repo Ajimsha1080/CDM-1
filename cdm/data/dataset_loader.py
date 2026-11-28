@@ -3,9 +3,8 @@ Supports candidate padding, explicit missing target masks, and leakage-free spli
 """
 
 from typing import Dict, List, Optional, Any, Tuple
-import json
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset
 from cdm.data.data_contracts import DecisionExample
 from cdm.data.preprocessor import DecisionPreprocessor
 
@@ -132,29 +131,39 @@ def collate_decision_batch(batch: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _normalize_template_key(text: str) -> str:
+    """Group key normalizing IDs and numbers so identical templates stay in one split."""
+    import re
+    masked = re.sub(
+        r"(?:#?[A-Z]{2,}(?:-[A-Z0-9]+)+|#[A-Za-z0-9_-]+|\b(?:CUST|SYN|REAL|ORD|INC|TX|POL)-[A-Za-z0-9-]+\b)",
+        "<ID>",
+        text,
+        flags=re.IGNORECASE,
+    )
+    masked = re.sub(r"\$?\d[\d,]*(?:\.\d+)?%?", "<NUM>", masked)
+    return re.sub(r"\s+", " ", masked).strip().lower()
+
+
 def split_dataset(
     examples: List[DecisionExample],
     split_type: str = "stratified_group_temporal",
     train_ratio: float = 0.70,
     val_ratio: float = 0.15,
 ) -> Tuple[List[DecisionExample], List[DecisionExample], List[DecisionExample]]:
-    """Splits dataset with stratified, group-aware, and temporal holdout.
+    """Splits dataset with stratified, template-group-aware, and temporal holdout.
 
     Guarantees:
-    1. Complete entity/customer group isolation (zero leakage between splits).
+    1. Complete template group isolation (zero template/ID-swap leakage between splits).
     2. Multi-domain representation across all splits (customer_support, business_operations, etc.).
     3. Balanced binary, priority, and risk class representation.
     4. Temporal holdout order (earliest interactions in train, latest in test).
     """
     from collections import defaultdict
 
-    # 1. Group examples by customer / entity group
+    # 1. Group examples by normalized text template (so ID-swapped variants never split across train/val/test)
     entity_groups = defaultdict(list)
     for ex in examples:
-        group_key = ex.structured_features.get("customer_id")
-        if not group_key:
-            # Fallback to example ID prefix if customer_id missing
-            group_key = ex.example_id.rsplit("-", 1)[0]
+        group_key = _normalize_template_key(ex.input_text or ex.example_id)
         entity_groups[group_key].append(ex)
 
     # 2. Organize groups by (domain, dominant_binary_label)

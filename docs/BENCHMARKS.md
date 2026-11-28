@@ -1,7 +1,7 @@
 # CDM-1 Benchmark Suite Report & Research Validation
 
 > [!NOTE]
-> **Synthetic Data & Development Simulation Notice**: All benchmark figures, experimental evaluation runs, and datasets referenced in this document are self-generated for simulation, algorithmic validation, and methodology research only. Real-world records represent 2.5% of the corpus as documented in [`research/docs/scientific/DATASET_PROVENANCE.md`](../research/docs/scientific/DATASET_PROVENANCE.md).
+> **Synthetic Data & Weights Disclosure**: All benchmark datasets in `research/datasets/` are synthetic (or curated scenarios) for simulation, algorithmic validation, and methodology research only, and pretrained model weights (`model.safetensors`) are not included in this git repository. Historical benchmark tables below reflect earlier runs on prior splits; run `python scripts/check_leakage.py` and `python research/benchmarks/compare_engines.py` to generate fresh, leakage-audited local metrics with sample sizes (`n=`).
 
 ## 1. Experimental Methodology
 - **Holdout Test Set**: 58 distinct, audited holdout decision cases systematically balanced across 5 in-domain domains (`customer_support`, `business_operations`, `finance_and_credit`, `communication`, and `retail`).
@@ -156,14 +156,14 @@ Evaluated end-to-end forward inference latency across variable candidate action 
 
 ---
 
-## 10. Comparative Disclosure: Proprietary Systems (Jev & Laya)
+## 10. Comparative Disclosure: External Systems (Jev & Laya)
 
-| Feature / Dimension | CDM-1 (Ours) | Jev (Closed / Proprietary) | Laya (Closed / Proprietary) |
+| Feature / Dimension | CDM-1 (Ours) | Jev (Closed / Proprietary) | Laya (Open-Weight / Local) |
 |---|---|---|---|
-| **Weights Availability** | **Open SafeTensors Weights (633 MB)** | Closed / Proprietary | Closed / Proprietary |
-| **Reproducibility** | **100% Reproducible Test Suite & Training Code** | Proprietary API only | Proprietary API only |
-| **Architecture** | Hybrid ModernBERT + Gated Fusion + Action-Conditioned Heads | Proprietary transformer | Proprietary transformer |
-| **Hard Policy Constraints** | Guaranteed Zero Prohibited Selection (Logit Masking) | Prompt-based soft alignment | Prompt-based soft alignment |
-| **Offline Inference** | Strict SafeTensors verification without internet access | Not Supported | Not Supported |
+| **Weights Availability** | **Open SafeTensors (not bundled in git; trained/downloaded separately)** | Closed / Proprietary | **Open-Weight (Apache 2.0)** |
+| **Reproducibility** | **Reproducible Test Suite & Training Code** | Proprietary API only | **Runs locally (open weights)** |
+| **Architecture** | Hybrid ModernBERT + Gated Fusion + Action-Conditioned Heads | Proprietary transformer | Open-weight model |
+| **Hard Policy Constraints** | Candidate Logit Masking + Deterministic Policy Gate | Prompt-based / external | Depends on deployment |
+| **Offline Inference** | Supported when weights are cached locally | Not Supported | **Supported (runs locally)** |
 
-*Disclosure*: In accordance with scientific integrity guidelines, direct empirical benchmark numbers for Jev and Laya cannot be fabricated. Jev and Laya model weights and API weights are proprietary. CDM-1 provides an open, auditable, and locally verifiable alternative.
+*Disclosure*: Direct empirical benchmark numbers for Jev and Laya are not included here because we have not executed their models in this harness. Laya is open-weight under Apache 2.0 and runs locally; Jev is closed/proprietary. CDM-1 provides an open, auditable, and locally verifiable decision architecture.

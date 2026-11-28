@@ -36,10 +36,16 @@ ENV PATH=/home/cdmuser/.local/bin:$PATH \
 COPY cdm/ ./cdm/
 COPY sdk/ ./sdk/
 COPY api/ ./api/
+COPY scripts/cache_backbone.py ./scripts/cache_backbone.py
+COPY scripts/docker_entrypoint.py ./scripts/docker_entrypoint.py
 COPY experiments/release/cdm-1-general/ ./experiments/release/cdm-1-general/
 
-# Prepare directories and assign permissions to non-root user
-RUN mkdir -p /app/experiments && chown -R cdmuser:cdmuser /app /home/cdmuser
+ENV HF_HOME=/home/cdmuser/.cache/huggingface
+
+# Prepare directories, pre-cache ModernBERT backbone, and assign permissions to non-root user
+RUN mkdir -p /app/experiments /home/cdmuser/.cache/huggingface \
+    && python scripts/cache_backbone.py \
+    && chown -R cdmuser:cdmuser /app /home/cdmuser
 
 USER cdmuser
 
@@ -49,5 +55,6 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/v1/health')" || exit 1
 
+ENTRYPOINT ["python", "scripts/docker_entrypoint.py"]
 # Run API server
 CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]

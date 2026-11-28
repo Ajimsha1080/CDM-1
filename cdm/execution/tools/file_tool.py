@@ -2,26 +2,112 @@
 Guarantees sandbox path jail enforcement, preventing path traversal attacks.
 """
 
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 import os
+import re
 from cdm.execution.tools.base import BaseTool
 
 
-def _resolve_sandbox_path(rel_or_abs_path: str, sandbox_root: str) -> str:
-    """Resolves path and verifies it strictly resides within the sandboxed directory."""
+def get_default_sandbox_root() -> str:
+    """Returns configured sandbox root under CDM_DATA_DIR; never defaults to cwd."""
+    env_root = os.environ.get("CDM_SANDBOX_ROOT")
+    if env_root:
+        return env_root
+    data_dir = os.environ.get("CDM_DATA_DIR", "experiments")
+    return os.path.join(data_dir, "sandboxes")
+
+
+def sanitize_tenant_id(tenant_id: str) -> str:
+    """Sanitizes a tenant_id into a safe single directory name."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", (tenant_id or "").strip())
+    cleaned = cleaned.strip("._")
+    if not cleaned or cleaned in (".", ".."):
+        return "default_tenant"
+    return cleaned
+
+
+def get_tenant_sandbox_dir(sandbox_root: str, tenant_id: str) -> str:
+    """Returns and ensures <sandbox_root>/<sanitized_tenant_id>/ with 0700 permissions."""
     root_canon = os.path.realpath(sandbox_root)
-    full_path = os.path.realpath(os.path.join(root_canon, rel_or_abs_path))
+    os.makedirs(root_canon, mode=0o700, exist_ok=True)
+    tenant_dir = os.path.join(root_canon, sanitize_tenant_id(tenant_id))
+    os.makedirs(tenant_dir, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(tenant_dir, 0o700)
+    except OSError:
+        pass
+    return tenant_dir
+
+
+def validate_sandbox_root(
+    sandbox_root: str,
+    app_dir: Optional[str] = None,
+    forbidden_files: Optional[List[str]] = None,
+) -> None:
+    """Refuses to start if sandbox_root overlaps the app directory or key/database files."""
+    sandbox_canon = os.path.realpath(sandbox_root)
+    if app_dir:
+        app_canon = os.path.realpath(app_dir)
+        if sandbox_canon == app_canon or app_canon.startswith(sandbox_canon + os.sep):
+            raise RuntimeError(
+                f"CRITICAL SECURITY FAILURE: CDM_SANDBOX_ROOT '{sandbox_canon}' overlaps application directory '{app_canon}'."
+            )
+        for sub in ("api", "cdm", "scripts", "tests"):
+            sub_canon = os.path.join(app_canon, sub)
+            if sandbox_canon == sub_canon or sandbox_canon.startswith(sub_canon + os.sep):
+                raise RuntimeError(
+                    f"CRITICAL SECURITY FAILURE: CDM_SANDBOX_ROOT '{sandbox_canon}' overlaps application directory '{sub_canon}'."
+                )
+
+    for fpath in forbidden_files or []:
+        if not fpath:
+            continue
+        f_canon = os.path.realpath(fpath)
+        if (
+            f_canon == sandbox_canon
+            or f_canon.startswith(sandbox_canon + os.sep)
+            or sandbox_canon.startswith(f_canon + os.sep)
+        ):
+            raise RuntimeError(
+                f"CRITICAL SECURITY FAILURE: CDM_SANDBOX_ROOT '{sandbox_canon}' overlaps sensitive file '{f_canon}'."
+            )
+
+
+def _resolve_sandbox_path(
+    rel_or_abs_path: str,
+    sandbox_root: str,
+    tenant_id: Optional[str] = None,
+) -> str:
+    """Resolves path and verifies it strictly resides within the sandboxed (optionally per-tenant) directory."""
+    if rel_or_abs_path is None or not isinstance(rel_or_abs_path, str):
+        raise ValueError("Path must be a string.")
+    rel_or_abs_path = rel_or_abs_path or "."
+    norm = rel_or_abs_path.replace("\\", "/")
+    if norm == ".." or norm.startswith("../") or "/../" in norm or norm.endswith("/.."):
+        raise PermissionError(f"Access denied: path '{rel_or_abs_path}' escapes sandbox root '{sandbox_root}' (path traversal '..').")
+
+    if tenant_id:
+        root_canon = os.path.realpath(get_tenant_sandbox_dir(sandbox_root, tenant_id))
+    else:
+        root_canon = os.path.realpath(sandbox_root)
+
+    if os.path.isabs(rel_or_abs_path):
+        full_path = os.path.realpath(rel_or_abs_path)
+    else:
+        full_path = os.path.realpath(os.path.join(root_canon, rel_or_abs_path))
+
     if not (full_path == root_canon or full_path.startswith(root_canon + os.sep)):
-        raise PermissionError(f"Access denied: path '{rel_or_abs_path}' escapes sandbox root '{sandbox_root}'.")
+        raise PermissionError(f"Access denied: path '{rel_or_abs_path}' escapes sandbox root '{root_canon}'.")
     return full_path
 
 
 class FileReadTool(BaseTool):
     """Sandboxed file reading tool."""
 
-    def __init__(self, sandbox_root: Optional[str] = None):
+    def __init__(self, sandbox_root: Optional[str] = None, isolate_tenants: bool = False):
         super().__init__(name="read_file", description="Reads text contents of a file within sandbox.")
-        self.sandbox_root = sandbox_root or os.getcwd()
+        self.sandbox_root = sandbox_root or get_default_sandbox_root()
+        self.isolate_tenants = isolate_tenants
 
     def validate_args(self, args: Dict[str, Any]) -> Optional[str]:
         base_err = super().validate_args(args)
@@ -35,7 +121,7 @@ class FileReadTool(BaseTool):
         path = args.get("path")
         if not path:
             raise ValueError("Parameter 'path' is required.")
-        target = _resolve_sandbox_path(path, self.sandbox_root)
+        target = _resolve_sandbox_path(path, self.sandbox_root, tenant_id=tenant_id if self.isolate_tenants else None)
         if not os.path.isfile(target):
             raise FileNotFoundError(f"File not found: {path}")
 
@@ -47,9 +133,10 @@ class FileReadTool(BaseTool):
 class FileWriteTool(BaseTool):
     """Sandboxed file writing tool."""
 
-    def __init__(self, sandbox_root: Optional[str] = None):
+    def __init__(self, sandbox_root: Optional[str] = None, isolate_tenants: bool = False):
         super().__init__(name="write_file", description="Writes text content to a file within sandbox.")
-        self.sandbox_root = sandbox_root or os.getcwd()
+        self.sandbox_root = sandbox_root or get_default_sandbox_root()
+        self.isolate_tenants = isolate_tenants
 
     def validate_args(self, args: Dict[str, Any]) -> Optional[str]:
         base_err = super().validate_args(args)
@@ -64,7 +151,7 @@ class FileWriteTool(BaseTool):
         content = args.get("content", "")
         if not path:
             raise ValueError("Parameter 'path' is required.")
-        target = _resolve_sandbox_path(path, self.sandbox_root)
+        target = _resolve_sandbox_path(path, self.sandbox_root, tenant_id=tenant_id if self.isolate_tenants else None)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "w", encoding="utf-8") as f:
             f.write(content)
@@ -74,9 +161,10 @@ class FileWriteTool(BaseTool):
 class FileEditTool(BaseTool):
     """Sandboxed file search-and-replace tool."""
 
-    def __init__(self, sandbox_root: Optional[str] = None):
+    def __init__(self, sandbox_root: Optional[str] = None, isolate_tenants: bool = False):
         super().__init__(name="edit_file", description="Replaces occurrences of text in a file within sandbox.")
-        self.sandbox_root = sandbox_root or os.getcwd()
+        self.sandbox_root = sandbox_root or get_default_sandbox_root()
+        self.isolate_tenants = isolate_tenants
 
     def validate_args(self, args: Dict[str, Any]) -> Optional[str]:
         base_err = super().validate_args(args)
@@ -94,7 +182,7 @@ class FileEditTool(BaseTool):
         new_str = args.get("replace")
         if not path or old_str is None or new_str is None:
             raise ValueError("Parameters 'path', 'find', and 'replace' are required.")
-        target = _resolve_sandbox_path(path, self.sandbox_root)
+        target = _resolve_sandbox_path(path, self.sandbox_root, tenant_id=tenant_id if self.isolate_tenants else None)
         if not os.path.isfile(target):
             raise FileNotFoundError(f"File not found: {path}")
 

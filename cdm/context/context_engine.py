@@ -88,7 +88,6 @@ class ContextEngine:
             return contradictions
 
         # Simple semantic contradiction check (e.g., claiming never contacted vs earlier interaction count > 0)
-        recent_user_texts = [d["content"].lower() for d in dialogue if d["role"] == "user"]
         current_text = perception.raw_text.lower()
 
         if "never contacted" in current_text or "first time reporting" in current_text:

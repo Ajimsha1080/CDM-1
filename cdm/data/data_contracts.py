@@ -3,7 +3,7 @@ Defines schema and contracts for multi-domain decision examples, candidate actio
 constraints, outcomes, and provenance.
 """
 
-from typing import Dict, List, Optional, Any, Union
+from typing import Dict, List, Optional, Any
 from pydantic import BaseModel, Field
 
 

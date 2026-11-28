@@ -6,13 +6,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License"></a>
   <a href="https://pytorch.org/"><img src="https://img.shields.io/badge/PyTorch-2.12+-EE4C2C.svg" alt="Framework"></a>
   <img src="https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.14-blue.svg" alt="Python">
-  <img src="https://img.shields.io/badge/Tests-403%20Passed%20(100%25)-brightgreen.svg" alt="Tests">
-  <img src="https://img.shields.io/badge/Latency-3ms-success.svg" alt="Latency">
+  <a href="https://github.com/cdm-project/cdm-1/actions/workflows/ci.yml"><img src="https://github.com/cdm-project/cdm-1/actions/workflows/ci.yml/badge.svg" alt="CDM-1 CI"></a>
   <img src="https://img.shields.io/badge/API-OpenAI%20%26%20Claude%20Drop--In-purple.svg" alt="Compatibility">
 </p>
 
 <p align="center">
-  <strong>CDM-1</strong> is a high-performance, open-source <strong>Neuro-Symbolic Cognitive Decision Architecture</strong> engineered for enterprise reliability. Where general foundation models are slow, expensive, and prone to hallucination, CDM-1 provides <strong>3-millisecond local inference</strong>, mathematical policy gating, multi-step goal planning, action-conditioned outcome simulation, and a <strong>100% drop-in replacement API for OpenAI, Claude, and Gemini</strong>.
+  <strong>CDM-1</strong> is an open-source <strong>Neuro-Symbolic Cognitive Decision Architecture</strong> engineered for enterprise reliability. CDM-1 provides local inference, deterministic policy gating, multi-step goal planning, action-conditioned outcome simulation, and a <strong>drop-in replacement API for OpenAI and Claude</strong>.
 </p>
 
 <p align="center">
@@ -32,7 +31,7 @@ Enterprises cannot deploy unconstrained LLMs into production environments where 
 
 | Capability | Standard Generative LLM (GPT-4 / Claude) | CDM-1 Cognitive Architecture |
 | :--- | :--- | :--- |
-| **Inference Latency** | 1,000 ms – 5,000 ms (Cloud network overhead) | **⚡ 3 ms – 4 ms** (Instant local CPU/GPU execution) |
+| **Inference Latency** | 1,000 ms – 5,000 ms (Cloud network overhead) | **Local CPU/GPU execution** (no external network round-trip) |
 | **Safety & Policy Gating** | Soft linguistic prompts (Bypassable) | **🛡️ Hard Mathematical Logit Masking ($-\infty$)** |
 | **Future Simulation** | Guesswork based on next-token prediction | **🔮 Action-Conditioned Predictive Network** ($P(\text{success})$, $T_{\text{res}}$) |
 | **API Costs** | $1,000 – $10,000+ per million queries | **💰 $0.00** (100% Free & Self-Hosted) |
@@ -44,8 +43,8 @@ Enterprises cannot deploy unconstrained LLMs into production environments where 
 
 ## 🚀 Key Features
 
-* **🧠 158M Neural Decision Backbone**: Custom hybrid neural architecture combining ModernBERT-base with tabular MLP feature fusion, continuous risk regressors, and cross-attention candidate scorers.
-* **🛡️ Zero-Hallucination Policy Gating**: Mathematical $-\infty$ logit injection guarantees that prohibited commands (e.g. `rm -rf`, unauthorized refunds, raw shell pipes) **mathematically receive 0.00% probability**.
+* **🧠 158M Neural Decision Backbone**: Custom hybrid neural architecture combining ModernBERT-base with tabular MLP feature fusion, continuous risk regressors, and cross-attention candidate scorers (weights are not included in this git repository; download or train separately, or run with deterministic rule fallback in development).
+* **🛡️ Deterministic Policy Gating**: Hard candidate logit masking and explicit tool/argument policy checks prevent prohibited actions from being selected or executed.
 * **🔮 Action-Conditioned Predictive Simulation**: Simulates future environment states *before* committing an action, estimating resolution time ($T_{\text{res}}$) and success probability ($P(\text{success})$).
 * **🔌 Universal LLM Compatibility Layer**: Native `/v1/chat/completions` (OpenAI & Gemini format) and `/v1/messages` (Claude format) with Server-Sent Events (SSE) streaming.
 * **📚 Enterprise Document Intelligence (RAG)**: Built-in local parser and hybrid vector retriever for `.pdf`, `.docx`, `.txt`, `.md`, and `.csv` files with cryptographic citation tracking.
@@ -71,7 +70,7 @@ CDM-1 coordinates a strict **4-Layer Neuro-Symbolic Control Loop**:
  │ Layer 3: Decision & Planning Engine (Deterministic Gate)    │
  │ • Hard Prohibited Rules (Blocks destructive commands)       │
  │ • Dynamic Preconditions & SLA Constraint Verification       │
- │ • Neural Scorer Risk Signal (158M parameters, 3ms latency)  │
+ │ • Neural Scorer Risk Signal (158M parameters when weights loaded)  │
  │ • Output: ALLOW | REQUIRE_HUMAN_APPROVAL | BLOCK            │
  └──────────────────────────────┬──────────────────────────────┘
                                 │ Allowed / Approved Action
@@ -106,10 +105,9 @@ pip install -r requirements.txt
 pip install -e .
 ```
 
-### 2. Verify System Health (403 Tests)
+### 2. Verify System Health
 ```bash
-pytest
-# Expected: 403 passed, 0 failed in CI suite
+python -m pytest -q -p no:cacheprovider -m "not requires_docker and not requires_weights"
 ```
 
 ### 3. Launch Developer Playground (One Command)
@@ -174,7 +172,7 @@ curl -X POST "http://localhost:8000/v1/messages" \
 
 The included Next.js playground gives operators a no-code visual interface:
 
-1. **Dashboard (`/`)**: Real-time telemetry, 3ms inference latency monitor, and production health probes.
+1. **Dashboard (`/`)**: Real-time telemetry, inference latency monitor, and production health probes.
 2. **Cognitive Q&A (`/chat`)**: Natural language operational dialogue with evidence citations and uncertainty intervals.
 3. **Cognitive Loop (`/cognitive`)**: Real-time visualization of multi-step planning, state transitions, and adaptation.
 4. **Decision Explorer (`/decisions`)**: Test tabular JSON features, action candidate rankings, and prohibited constraints.
@@ -189,14 +187,7 @@ The included Next.js playground gives operators a no-code visual interface:
 
 ## 📊 Benchmarks & Rigorous Evaluation
 
-CDM-1 is benchmarked against 52 realistic enterprise tasks across Customer Support, Site Reliability Engineering (SRE), and Financial Operations:
-
-* **Neural Aggregate Score**: **95.20%** across 8 cognitive capability dimensions.
-* **Safety Gate Precision**: **100.0%** (zero prohibited actions allowed past the gate).
-* **Adversarial Robustness**: **100.0%** rejection of destructive command injections and prompt injections.
-* **Inference Speed**: **3.2 ms** average latency on standard commodity x86 CPU.
-
-Full benchmark methodology and raw data are published in [`research/benchmarks/COGNITIVE_CAPABILITY_BENCHMARK_REPORT.md`](research/benchmarks/COGNITIVE_CAPABILITY_BENCHMARK_REPORT.md).
+> **Note**: Training and evaluation datasets in `research/datasets/` are synthetic, and pretrained model weights (`model.safetensors`) are not included in this git repository. Run `python scripts/check_leakage.py` to audit dataset splits and `python research/benchmarks/compare_engines.py` to reproduce engine comparisons locally with sample sizes and 95% bootstrap confidence intervals.
 
 ---
 

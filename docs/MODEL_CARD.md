@@ -68,7 +68,7 @@ Unlike unconstrained agent architectures that grant foundation models direct exe
 The system was evaluated using the multi-task held-out benchmark suite (`research/benchmarks/benchmark_suite.py`) across held-out test partitions ($N=58$ samples) systematically balanced across operational domains (`customer_support`, `business_operations`, `finance_and_credit`, `communication`, and `retail`).
 
 > [!NOTE]
-> **Synthetic Simulation Disclosure**: Benchmark data and metrics reflect 308 in-domain records (300 high-fidelity synthetic simulations / 97.4%, and 8 externally sourced real production traces / 2.6%). See [`docs/DATASET_PROVENANCE.md`](DATASET_PROVENANCE.md) for complete provenance records.
+> **Synthetic Data & Weights Disclosure**: Benchmark datasets in `research/datasets/` are synthetic simulations (see [`docs/DATASET_PROVENANCE.md`](DATASET_PROVENANCE.md)), and pretrained model weights (`model.safetensors`) are not included in this git repository. Historical metrics below reflect earlier runs; use `python research/benchmarks/compare_engines.py` for fresh local measurements with sample sizes (`n=`).
 
 ### Cognitive Head Performance on Held-Out Test Set (N=58)
 

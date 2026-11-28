@@ -75,15 +75,25 @@ class SemanticMemoryEmbedder:
                 with torch.no_grad():
                     input_ids = tokens["input_ids"]
                     attention_mask = tokens["attention_mask"]
-                    # Extract sequence output from transformer
+                    # Extract sequence output from transformer and apply attention-masked mean pooling
                     if hasattr(self.language_encoder, "transformer"):
                         seq_out = self.language_encoder.transformer(input_ids=input_ids, attention_mask=attention_mask)[0]
-                        if hasattr(self.language_encoder, "pool_tokens"):
-                            pooled = self.language_encoder.pool_tokens(seq_out, attention_mask)[0]
-                        else:
-                            pooled = seq_out[:, 0, :][0]
+                        mask_expanded = attention_mask.unsqueeze(-1).expand(seq_out.size()).float()
+                        pooled = (seq_out * mask_expanded).sum(dim=1) / mask_expanded.sum(dim=1).clamp(min=1e-9)
+                        pooled = pooled[0]
                     elif hasattr(self.language_encoder, "forward"):
-                        pooled = self.language_encoder(input_ids, attention_mask)[0]
+                        out = self.language_encoder(input_ids, attention_mask)
+                        if hasattr(out, "last_hidden_state"):
+                            seq_out = out.last_hidden_state
+                            mask_expanded = attention_mask.unsqueeze(-1).expand(seq_out.size()).float()
+                            pooled = (seq_out * mask_expanded).sum(dim=1) / mask_expanded.sum(dim=1).clamp(min=1e-9)
+                            pooled = pooled[0]
+                        elif isinstance(out, torch.Tensor) and out.dim() == 3:
+                            mask_expanded = attention_mask.unsqueeze(-1).expand(out.size()).float()
+                            pooled = (out * mask_expanded).sum(dim=1) / mask_expanded.sum(dim=1).clamp(min=1e-9)
+                            pooled = pooled[0]
+                        else:
+                            pooled = out[0]
                     else:
                         raise AttributeError("Language encoder has no recognizable forward or transformer module")
 

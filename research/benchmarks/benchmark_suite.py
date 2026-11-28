@@ -108,6 +108,18 @@ class CDMBenchmarkSuite:
         # Validate test set coverage before evaluation begins
         self._validate_test_coverage()
 
+        # Refuse to report neural results unless real weights are loaded
+        ckpt_file = os.path.join(checkpoint_dir, "model.safetensors")
+        if not os.path.isfile(ckpt_file) or os.path.getsize(ckpt_file) < 1024 * 1024:
+            raise RuntimeError(
+                f"Refusing to report neural benchmark results: real model weights not loaded at '{ckpt_file}'."
+            )
+        with open(ckpt_file, "rb") as f:
+            if f.read(64).startswith(b"version https://git-lfs.github.com/spec/v1"):
+                raise RuntimeError(
+                    f"Refusing to report neural benchmark results: '{ckpt_file}' is an unresolved Git LFS pointer."
+                )
+
         # Load neural model
         self.model = CDMModel.from_pretrained(checkpoint_dir).to(self.device)
         self.model.eval()
@@ -737,6 +749,7 @@ class CDMBenchmarkSuite:
             json.dump(report, f, indent=2)
 
         print(f"Benchmark results successfully exported to {output_path}", flush=True)
+        print(f"Sample sizes: test n={len(self.test_examples)}, heldout n={len(self.heldout_examples)}, ood n={len(self.ood_examples)}", flush=True)
         return report
 
 

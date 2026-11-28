@@ -4,7 +4,7 @@ calibrated probability estimation, abstention checking, and candidate ranking.
 Supports offline local execution and strictly validated checkpoints.
 """
 
-from typing import Dict, List, Optional, Any, Union
+from typing import Dict, List, Optional, Any
 import os
 import json
 import logging
@@ -25,6 +25,7 @@ class DecisionResult:
         self.task = data.get("task")
         self.confidence = data.get("confidence")
         self.calibrated = data.get("calibrated", True)
+        self.mode = data.get("mode", "neural")
         self.score = data.get("score")
         self.neural_score = data.get("neural_score")
         self.heuristic_score = data.get("heuristic_score")
@@ -115,7 +116,24 @@ class CognitiveDecisionModel:
                 resolved_path = alt_path
 
         weights_file = os.path.join(resolved_path, "model.safetensors") if os.path.isdir(resolved_path) else ""
-        if not weights_file or not os.path.isfile(weights_file):
+        weights_err: Optional[str] = None
+        is_missing_file = not weights_file or not os.path.isfile(weights_file)
+        if is_missing_file:
+            weights_err = f"Model weights not found at '{resolved_path}'."
+        else:
+            file_size = os.path.getsize(weights_file)
+            if file_size < 1024 * 1024:
+                try:
+                    with open(weights_file, "rb") as wf:
+                        header = wf.read(128)
+                    if header.startswith(b"version https://git-lfs.github.com/spec/v1"):
+                        weights_err = f"Model weights at '{weights_file}' is an unresolved Git LFS pointer ({file_size} bytes)."
+                    else:
+                        weights_err = f"Model weights at '{weights_file}' is undersized or corrupt ({file_size} bytes)."
+                except OSError as e:
+                    weights_err = f"Failed to inspect weights at '{weights_file}': {e}"
+
+        if weights_err:
             if allow_fallback:
                 fb_instance = cls(model=None, tokenizer=None, is_fallback=True)
                 fb_instance.loading_status = {
@@ -123,16 +141,22 @@ class CognitiveDecisionModel:
                     "mode": "development_rule_fallback",
                     "is_fallback": True,
                     "production_mode": False,
+                    "reason": weights_err,
                 }
                 logger.warning(
-                    "Operating in development mode without trained neural checkpoint. "
+                    f"Operating in development mode without valid neural checkpoint ({weights_err}). "
                     "Fallback rule scorer is active and NOT trained neural inference."
                 )
                 return fb_instance
-            raise FileNotFoundError(
-                f"Model weights not found at '{resolved_path}'. "
-                f"Production model startup failure: weights not found at '{resolved_path}'. "
-                "Production mode strictly requires an authenticated trained checkpoint."
+            if is_missing_file:
+                raise FileNotFoundError(
+                    f"{weights_err} "
+                    f"Production model startup failure: weights not found at '{resolved_path}'. "
+                    "Production mode strictly requires an authenticated trained checkpoint."
+                )
+            raise ValueError(
+                f"Production model startup failure: {weights_err} "
+                "Run 'git lfs pull' or download the verified checkpoint before starting in production."
             )
 
         # Cryptographically verify manifest and physical weights BEFORE loading weights into memory
@@ -269,7 +293,8 @@ class CognitiveDecisionModel:
             "decision": bin_decision_str,
             "binary_prediction": bin_pred_val,
             "confidence": confidence_val,
-            "calibrated": True,
+            "calibrated": False,
+            "mode": "rule_fallback",
             "score": None,  # Explicitly None: never present heuristic fallback as neural score
             "neural_score": None,
             "heuristic_score": score_val,

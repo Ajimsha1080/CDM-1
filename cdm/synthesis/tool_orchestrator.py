@@ -4,7 +4,7 @@ configurable execution timeouts, exponential retry policies, and audit logging.
 Strictly blocks prohibited actions and unauthorized execution attempts.
 """
 
-from typing import Dict, List, Optional, Any, Callable
+from typing import Dict, List, Optional, Any
 import time
 import logging
 from pydantic import BaseModel, Field
@@ -139,8 +139,6 @@ class ControlledToolOrchestrator:
         retry_count = 0
         last_error = None
         result = None
-
-        timeout = timeout_seconds or self.default_timeout_seconds
 
         for attempt in range(self.max_retries):
             retry_count = attempt

@@ -5,7 +5,6 @@ manifest verification, one-shot decision inference, and health diagnostics.
 """
 
 import sys
-import os
 import argparse
 import json
 

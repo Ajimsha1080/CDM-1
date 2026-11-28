@@ -10,7 +10,7 @@ from typing import Dict, List, Optional, Any, Callable
 import time
 import logging
 
-from cdm.cognitive.state import Plan, PlanStep, ExecutedActionStep, WorldState
+from cdm.cognitive.state import Plan, PlanStep, ExecutedActionStep
 
 logger = logging.getLogger("cdm.execution.dispatcher")
 

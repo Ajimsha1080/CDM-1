@@ -63,7 +63,6 @@ class PerceptionEngine:
         # 3. Tabular validation & perception confidence
         validated_tabular: Dict[str, Any] = {}
         missing_count = 0
-        total_expected = 5  # Standard core features
 
         for k, v in structured.items():
             if v is None:

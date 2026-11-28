@@ -1,5 +1,5 @@
 # Pinned dependency lock file for CDM-1 (CPU and Linux/Container compatibility)
-torch==2.12.1
+torch==2.13.0
 transformers==5.17.0
 safetensors==0.8.0
 pydantic==2.13.4
@@ -12,6 +12,7 @@ psutil==7.2.2
 requests==2.34.2
 pytest==9.1.1
 httpx==0.28.1
-cryptography==49.0.0
+cryptography==50.0.0
 redis==8.0.1
 anthropic==0.116.0
+setuptools==84.1.0

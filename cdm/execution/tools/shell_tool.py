@@ -31,10 +31,11 @@ class SandboxedShellTool(BaseTool):
         timeout_seconds: float = 10.0,
         working_dir: Optional[str] = None,
         image: Optional[str] = None,
-        memory_limit: str = "128m",
-        cpu_limit: float = 1.0,
-        pids_limit: int = 64,
-        user: str = "1000:1000",
+        memory_limit: str = "512m",
+        cpu_limit: int | float = 1,
+        pids_limit: int = 128,
+        user: str = "65534:65534",
+        isolate_tenants: bool = False,
     ):
         super().__init__(
             name="shell_exec",
@@ -48,10 +49,13 @@ class SandboxedShellTool(BaseTool):
         self.timeout_seconds = min(float(timeout_seconds), 30.0)
         self.working_dir = working_dir
         self.image = image or os.getenv("CDM_SANDBOX_IMAGE", PINNED_SANDBOX_IMAGE)
+        if "@sha256:" not in self.image:
+            raise ValueError(f"Sandbox image '{self.image}' must be pinned by sha256 digest.")
         self.memory_limit = memory_limit
         self.cpu_limit = cpu_limit
         self.pids_limit = pids_limit
         self.user = user
+        self.isolate_tenants = isolate_tenants
 
     def validate_args(self, args: Dict[str, Any]) -> Optional[str]:
         base_err = super().validate_args(args)
@@ -112,9 +116,16 @@ class SandboxedShellTool(BaseTool):
             "--tmpfs", "/tmp:rw,noexec,nosuid,size=32m",
         ]
 
-        if self.working_dir and os.path.exists(self.working_dir):
-            abs_dir = os.path.abspath(self.working_dir)
-            docker_args.extend(["-v", f"{abs_dir}:/workspace:rw", "-w", "/workspace"])
+        if self.working_dir:
+            if self.isolate_tenants:
+                from cdm.execution.tools.file_tool import get_tenant_sandbox_dir
+                mount_dir = get_tenant_sandbox_dir(self.working_dir, tenant_id)
+                docker_args.extend(["-v", f"{mount_dir}:/workspace:rw", "-w", "/workspace"])
+            elif os.path.exists(self.working_dir):
+                abs_dir = os.path.abspath(self.working_dir)
+                docker_args.extend(["-v", f"{abs_dir}:/workspace:rw", "-w", "/workspace"])
+            else:
+                docker_args.extend(["-w", "/tmp"])
         else:
             docker_args.extend(["-w", "/tmp"])
 
@@ -146,3 +157,6 @@ class SandboxedShellTool(BaseTool):
                 "timed_out": True,
                 "sandboxed": True,
             }
+        except Exception:
+            subprocess.run(["docker", "rm", "-f", container_id], capture_output=True, timeout=5.0, shell=False)
+            raise

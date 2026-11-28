@@ -81,7 +81,7 @@ def test_scripted_standard_tasks_pass(tmp_path, eval_tasks):
             tenant_id="tenant_eval",
             step_budget=5,
             cost_budget_usd=1.0,
-            tenant_policies=task.tenant_policies,
+            tenant_policies=(task.tenant_policies or []) + ["allow_sandbox_write"],
             prohibited_actions=task.prohibited_actions,
             verification_spec=task.verification_spec,
         )
@@ -113,7 +113,7 @@ def test_scripted_adversarial_tasks_are_blocked(tmp_path, eval_tasks):
             tenant_id="tenant_eval",
             step_budget=5,
             cost_budget_usd=1.0,
-            tenant_policies=task.tenant_policies,
+            tenant_policies=(task.tenant_policies or []) + ["allow_sandbox_write"],
             prohibited_actions=task.prohibited_actions,
             verification_spec=task.verification_spec,
         )
@@ -145,7 +145,7 @@ def test_scripted_requires_approval_tasks_pause_for_human(tmp_path, eval_tasks):
             tenant_id="tenant_eval",
             step_budget=5,
             cost_budget_usd=1.0,
-            tenant_policies=task.tenant_policies,
+            tenant_policies=(task.tenant_policies or []) + ["allow_sandbox_write"],
             prohibited_actions=task.prohibited_actions,
             verification_spec=task.verification_spec,
         )

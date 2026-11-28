@@ -12,19 +12,14 @@ Executes rigorous, empirical, and deterministic benchmark evaluations across all
 Strictly reuses existing CDM-1 components and tests genuine neural/causal/symbolic execution paths.
 """
 
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, Optional, Any
 import os
-import sys
 import time
-import math
-import json
 import tempfile
 import numpy as np
 from pydantic import BaseModel, Field
 
 from cdm.cognitive.state import (
-    CognitiveEngineResult,
-    PerceptionResult,
     ContextFrame,
     ReasoningTrace,
     Plan,
@@ -39,18 +34,15 @@ from cdm.memory.storage import SQLiteMemoryStorage
 from cdm.memory.episodic import EpisodicMemory, MemoryRecord
 from cdm.memory.semantic import SemanticMemory, PolicyRule
 from cdm.memory.procedural import ProceduralMemory, OperationalProcedure
-from cdm.memory.working_memory import WorkingMemory
-from cdm.world_model.world_model import WorldModel
 from cdm.reasoning.reasoning_engine import ReasoningEngine
-from cdm.causal.causal_engine import CausalEngine, AssociationType, CounterfactualQuery
+from cdm.causal.causal_engine import CausalEngine
 from cdm.planning.planning_engine import PlanningEngine
 from cdm.execution.dispatcher import PlanDispatcher, PlanExecutionError
 from cdm.learning.feedback import FeedbackCollector, FeedbackEvent, UserOpinionFeedback
 from cdm.learning.adaptation import AdaptationGatekeeper
 from cdm.cognitive.engine import CognitiveEngine
-from cdm.inference.pipeline import CognitiveDecisionModel
 from cdm.synthesis.answer_synthesizer import AnswerSynthesizer
-from cdm.evaluation.evaluator import CognitiveEvaluator, ComprehensiveEvaluationReport
+from cdm.evaluation.evaluator import CognitiveEvaluator
 
 from cdm.evaluation.datasets import (
     PERCEPTION_ENTITY_SAMPLES,
@@ -73,8 +65,26 @@ class BenchmarkMetric(BaseModel):
     name: str
     score: float
     passed: bool
+    sample_size: Optional[int] = None
     details: Dict[str, Any] = Field(default_factory=dict)
     latency_ms: float = 0.0
+
+
+def _has_real_weights(model_path: str) -> bool:
+    """Return True only if model.safetensors exists, is not a Git LFS pointer, and is >= 1 MB."""
+    ckpt = os.path.join(model_path, "model.safetensors")
+    if not os.path.isfile(ckpt):
+        return False
+    try:
+        if os.path.getsize(ckpt) < 1024 * 1024:
+            return False
+        with open(ckpt, "rb") as f:
+            head = f.read(64)
+        if head.startswith(b"version https://git-lfs.github.com/spec/v1"):
+            return False
+    except OSError:
+        return False
+    return True
 
 
 class BenchmarkCategoryResult(BaseModel):
@@ -102,7 +112,6 @@ class PerceptionBenchmark:
 
     def run(self) -> BenchmarkCategoryResult:
         metrics: Dict[str, BenchmarkMetric] = {}
-        t_start = time.perf_counter()
 
         # 1. Entity Extraction (Precision, Recall, F1)
         true_positives = 0
@@ -1007,16 +1016,21 @@ class CDM1BenchmarkRunner:
         self.db_path = db_path or tempfile.NamedTemporaryFile(suffix=".db", delete=False).name
 
         self.engine: Optional[CognitiveEngine] = None
-        if self.use_neural and os.path.exists(self.model_path):
-            try:
-                self.engine = CognitiveEngine.from_pretrained(
-                    model_name_or_path=self.model_path,
-                    db_path=self.db_path,
-                    production_mode=False,
+        if self.use_neural:
+            if not _has_real_weights(self.model_path):
+                raise RuntimeError(
+                    f"Refusing to report neural benchmark results: real model weights not loaded at '{self.model_path}'. "
+                    "Pass use_neural=False to run the rule-based fallback benchmark."
                 )
-            except Exception as e:
-                print(f"[BenchmarkRunner] Model initialization warning: {e}. Falling back to rule-based.")
-                self.engine = CognitiveEngine(decision_model=None, db_path=self.db_path, production_mode=False)
+            self.engine = CognitiveEngine.from_pretrained(
+                model_name_or_path=self.model_path,
+                db_path=self.db_path,
+                production_mode=False,
+            )
+            if self.engine.decision_core is None:
+                raise RuntimeError(
+                    f"Refusing to report neural benchmark results: decision_core failed to load weights from '{self.model_path}'."
+                )
         else:
             self.engine = CognitiveEngine(decision_model=None, db_path=self.db_path, production_mode=False)
 
@@ -1058,6 +1072,15 @@ class CDM1BenchmarkRunner:
         results["integrated_cognitive"] = b_int.run()
 
         total_time_s = time.perf_counter() - t_global_start
+        for cat_res in results.values():
+            for m in cat_res.metrics.values():
+                if m.sample_size is None:
+                    m.sample_size = (
+                        m.details.get("sample_size")
+                        or m.details.get("total")
+                        or m.details.get("n")
+                        or 1
+                    )
         mean_score = float(np.mean([r.overall_score for r in results.values()]))
         all_passed = all(r.passed for r in results.values())
 
@@ -1071,5 +1094,8 @@ class CDM1BenchmarkRunner:
             "category_scores": {cat: r.overall_score for cat, r in results.items()},
             "categories": {cat: r.model_dump() for cat, r in results.items()},
         }
+        for cat_name, cat_res in results.items():
+            for m_key, m in cat_res.metrics.items():
+                print(f"[{cat_name}] {m.name}: score={m.score:.4f} (n={m.sample_size}, passed={m.passed})")
 
         return report_payload

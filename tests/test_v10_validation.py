@@ -25,6 +25,8 @@ import os
 import copy
 import json
 import pytest
+
+pytestmark = pytest.mark.requires_weights
 import torch
 import safetensors.torch
 from fastapi.testclient import TestClient

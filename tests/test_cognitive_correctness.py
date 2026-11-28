@@ -16,6 +16,8 @@ for strict adherence to P0 and P1 invariants:
 """
 
 import pytest
+
+pytestmark = pytest.mark.requires_weights
 import math
 import time
 import tempfile

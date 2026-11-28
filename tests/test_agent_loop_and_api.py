@@ -39,6 +39,7 @@ def test_agent_control_loop_execution_and_verifier():
             goal="Write target file to disk",
             task_description="Create target.txt with contents goal_achieved",
             tenant_id="test_tenant",
+            tenant_policies=["allow_sandbox_write"],
             verification_spec={"check_type": "file_exists", "target": "target.txt"},
         )
 
@@ -83,8 +84,17 @@ def test_agent_control_loop_human_approval_pause_and_resume():
         assert run_paused.pending_action is not None
         assert "exceeds autonomous limit" in run_paused.pending_reason
 
-        # Operator approves the pending action without auto-looping
-        run_resumed = loop.approve_pending(run.run_id, resume_loop=False)
+        # Operator approves the pending action with a valid signed token without auto-looping
+        old_env = os.environ.get("CDM_ENV")
+        os.environ["CDM_ENV"] = "development"
+        try:
+            token = loop.generate_approval_token(run.run_id, operator_id="operator_admin")
+            run_resumed = loop.approve_pending(run.run_id, approval_token=token, resume_loop=False)
+        finally:
+            if old_env is not None:
+                os.environ["CDM_ENV"] = old_env
+            else:
+                os.environ.pop("CDM_ENV", None)
         assert run_resumed.status in ("running", "completed")
         assert run_resumed.pending_action is None
         assert len(run_resumed.history) >= 1

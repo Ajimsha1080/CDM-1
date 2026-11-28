@@ -3,11 +3,10 @@ Separates verified real-world benchmark records from curated synthetic examples,
 applies exact and semantic deduplication, and enforces multi-class and multi-domain balance.
 """
 
-from typing import List, Dict, Any, Tuple
+from typing import List, Tuple
 import os
 import json
 import hashlib
-from collections import Counter
 from cdm.data.data_contracts import (
     DecisionExample,
     CandidateAction,
@@ -333,6 +332,107 @@ def build_curated_synthetic_cases(candidates: List[CandidateAction], cycles: int
             "domain": "retail", "bin": 0, "cand": "act_auto_resolve", "prio": 1, "risk": 2, "score": 18.0,
             "text": "Customer #{cid} demanding instant refund for designer handbag returned after 60 days with missing authentication card.",
             "rule": "no_refund", "sentiment": -0.55, "value": 450.0, "tenure": 5.0, "sla": 12.0, "out_b": 0, "out_m": 2, "res": 0.2,
+        },
+        # Additional distinct templates per domain so template-grouped train/val/test splits have >=3 templates per stratum
+        {
+            "domain": "customer_support", "bin": 1, "cand": "act_issue_refund", "prio": 2, "risk": 1, "score": 89.0,
+            "text": "Subscriber #{cid} billed twice for annual cloud backup renewal; payment gateway logs confirm duplicate charge.",
+            "rule": "refund_allowed", "sentiment": -0.60, "value": 120.0, "tenure": 24.0, "sla": 6.0, "out_b": 1, "out_m": 0, "res": 0.3,
+        },
+        {
+            "domain": "customer_support", "bin": 1, "cand": "act_escalate_tier2", "prio": 2, "risk": 2, "score": 87.0,
+            "text": "Enterprise workspace #{cid} locked out following SSO certificate rotation; admin unable to sign in.",
+            "rule": "none", "sentiment": -0.80, "value": 4200.0, "tenure": 36.0, "sla": 1.0, "out_b": 1, "out_m": 1, "res": 1.2,
+        },
+        {
+            "domain": "customer_support", "bin": 0, "cand": "act_auto_resolve", "prio": 0, "risk": 1, "score": 16.0,
+            "text": "Account #{cid} seeks promotional discount retroactive to expired holiday sale from three months earlier.",
+            "rule": "no_refund", "sentiment": -0.20, "value": 40.0, "tenure": 9.0, "sla": 20.0, "out_b": 0, "out_m": 0, "res": 0.1,
+        },
+        {
+            "domain": "customer_support", "bin": 0, "cand": "act_request_info", "prio": 2, "risk": 2, "score": 25.0,
+            "text": "Ticket #{cid} alleges unauthorized subscription upgrade but lacks device fingerprint or timestamp details.",
+            "rule": "none", "sentiment": -0.50, "value": 300.0, "tenure": 14.0, "sla": 8.0, "out_b": 0, "out_m": 1, "res": 2.5,
+        },
+        {
+            "domain": "business_operations", "bin": 1, "cand": "act_auto_resolve", "prio": 0, "risk": 0, "score": 84.0,
+            "text": "Routine certificate renewal succeeded on staging ingress #{cid}; health probes green across availability zones.",
+            "rule": "none", "sentiment": 0.45, "value": 0.0, "tenure": 30.0, "sla": 48.0, "out_b": 1, "out_m": 0, "res": 0.1,
+        },
+        {
+            "domain": "business_operations", "bin": 1, "cand": "act_escalate_tier2", "prio": 3, "risk": 3, "score": 95.0,
+            "text": "Primary message broker #{cid} replication lag spiked past 90 seconds during peak settlement batch.",
+            "rule": "no_auto_resolve", "sentiment": -0.88, "value": 60000.0, "tenure": 44.0, "sla": 0.5, "out_b": 1, "out_m": 1, "res": 0.9,
+        },
+        {
+            "domain": "business_operations", "bin": 0, "cand": "act_request_info", "prio": 1, "risk": 1, "score": 32.0,
+            "text": "Procurement requisition #{cid} omits cost-center approval signature for quarterly software seats.",
+            "rule": "none", "sentiment": -0.15, "value": 9500.0, "tenure": 19.0, "sla": 12.0, "out_b": 0, "out_m": 1, "res": 3.5,
+        },
+        {
+            "domain": "business_operations", "bin": 0, "cand": "act_escalate_tier2", "prio": 2, "risk": 3, "score": 19.0,
+            "text": "Shadow API token #{cid} detected exfiltrating staging snapshots from unapproved external subnet.",
+            "rule": "no_auto_resolve", "sentiment": -0.95, "value": 90000.0, "tenure": 25.0, "sla": 0.25, "out_b": 0, "out_m": 2, "res": 1.0,
+        },
+        {
+            "domain": "finance_and_credit", "bin": 1, "cand": "act_auto_resolve", "prio": 0, "risk": 0, "score": 92.0,
+            "text": "Verified payroll merchant #{cid} requests routine ACH settlement limit increase with spotless audit history.",
+            "rule": "none", "sentiment": 0.60, "value": 5000.0, "tenure": 48.0, "sla": 24.0, "out_b": 1, "out_m": 0, "res": 0.1,
+        },
+        {
+            "domain": "finance_and_credit", "bin": 1, "cand": "act_issue_refund", "prio": 1, "risk": 1, "score": 83.0,
+            "text": "Cardholder #{cid} disputes duplicate hotel hold released late; merchant settlement already reversed.",
+            "rule": "refund_allowed", "sentiment": -0.25, "value": 420.0, "tenure": 20.0, "sla": 10.0, "out_b": 1, "out_m": 0, "res": 0.5,
+        },
+        {
+            "domain": "finance_and_credit", "bin": 0, "cand": "act_escalate_tier2", "prio": 3, "risk": 3, "score": 14.0,
+            "text": "Newly registered shell entity #{cid} attempting rapid crypto-exchange payouts exceeding compliance threshold.",
+            "rule": "no_auto_resolve", "sentiment": -0.80, "value": 120000.0, "tenure": 1.0, "sla": 1.0, "out_b": 0, "out_m": 2, "res": 2.0,
+        },
+        {
+            "domain": "finance_and_credit", "bin": 0, "cand": "act_request_info", "prio": 1, "risk": 2, "score": 29.0,
+            "text": "Mortgage underwriter #{cid} flagged mismatched tax transcript figures against stated annual income.",
+            "rule": "none", "sentiment": -0.35, "value": 280000.0, "tenure": 10.0, "sla": 18.0, "out_b": 0, "out_m": 1, "res": 4.0,
+        },
+        {
+            "domain": "communication", "bin": 1, "cand": "act_auto_resolve", "prio": 0, "risk": 0, "score": 85.0,
+            "text": "Webhook endpoint #{cid} passed mutual TLS handshake verification and resumed normal delivery.",
+            "rule": "none", "sentiment": 0.35, "value": 100.0, "tenure": 26.0, "sla": 24.0, "out_b": 1, "out_m": 0, "res": 0.1,
+        },
+        {
+            "domain": "communication", "bin": 1, "cand": "act_request_info", "prio": 1, "risk": 1, "score": 78.0,
+            "text": "Partner #{cid} requests dedicated SIP trunk capacity expansion pending signed bandwidth addendum.",
+            "rule": "none", "sentiment": 0.10, "value": 3200.0, "tenure": 18.0, "sla": 12.0, "out_b": 1, "out_m": 0, "res": 2.0,
+        },
+        {
+            "domain": "communication", "bin": 0, "cand": "act_escalate_tier2", "prio": 3, "risk": 3, "score": 11.0,
+            "text": "Outbound SMTP relay #{cid} quarantined due to credential stuffing spike from compromised marketing key.",
+            "rule": "no_auto_resolve", "sentiment": -0.85, "value": 15000.0, "tenure": 14.0, "sla": 0.5, "out_b": 0, "out_m": 2, "res": 1.5,
+        },
+        {
+            "domain": "communication", "bin": 0, "cand": "act_request_info", "prio": 1, "risk": 2, "score": 26.0,
+            "text": "Sender #{cid} submitted bulk SMS campaign template missing mandatory opt-out compliance footer.",
+            "rule": "none", "sentiment": -0.20, "value": 500.0, "tenure": 8.0, "sla": 16.0, "out_b": 0, "out_m": 1, "res": 2.5,
+        },
+        {
+            "domain": "retail", "bin": 1, "cand": "act_issue_refund", "prio": 1, "risk": 0, "score": 91.0,
+            "text": "Warehouse scan confirms kitchen appliance #{cid} shipped without power cord; buyer requests partial credit.",
+            "rule": "refund_allowed", "sentiment": -0.45, "value": 55.0, "tenure": 19.0, "sla": 12.0, "out_b": 1, "out_m": 0, "res": 0.3,
+        },
+        {
+            "domain": "retail", "bin": 1, "cand": "act_auto_resolve", "prio": 0, "risk": 0, "score": 86.0,
+            "text": "Loyalty member #{cid} redeeming birthday voucher on eligible seasonal outerwear order.",
+            "rule": "none", "sentiment": 0.50, "value": 25.0, "tenure": 30.0, "sla": 36.0, "out_b": 1, "out_m": 0, "res": 0.1,
+        },
+        {
+            "domain": "retail", "bin": 0, "cand": "act_escalate_tier2", "prio": 2, "risk": 3, "score": 15.0,
+            "text": "High-value watch parcel #{cid} flagged by carrier for weight discrepancy and tampered tamper-evident tape.",
+            "rule": "no_auto_resolve", "sentiment": -0.75, "value": 2800.0, "tenure": 7.0, "sla": 4.0, "out_b": 0, "out_m": 2, "res": 2.0,
+        },
+        {
+            "domain": "retail", "bin": 0, "cand": "act_request_info", "prio": 1, "risk": 2, "score": 24.0,
+            "text": "Buyer #{cid} claims wrong furniture finish delivered but provided stock catalog image instead of photo.",
+            "rule": "none", "sentiment": -0.30, "value": 640.0, "tenure": 11.0, "sla": 16.0, "out_b": 0, "out_m": 1, "res": 3.0,
         },
     ]
 

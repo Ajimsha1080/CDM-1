@@ -174,7 +174,7 @@ class TenantDocumentManager:
                 with conn:
                     conn.execute("""
                         CREATE TABLE IF NOT EXISTS tenant_documents (
-                            doc_id TEXT PRIMARY KEY,
+                            doc_id TEXT NOT NULL,
                             tenant_id TEXT NOT NULL,
                             filename TEXT NOT NULL,
                             file_type TEXT NOT NULL,
@@ -187,9 +187,46 @@ class TenantDocumentManager:
                             chunk_count INTEGER NOT NULL,
                             total_characters INTEGER NOT NULL,
                             raw_text TEXT NOT NULL,
-                            chunks_json TEXT NOT NULL
+                            chunks_json TEXT NOT NULL,
+                            PRIMARY KEY (tenant_id, doc_id)
                         );
                     """)
+                    # Data-preserving migration from legacy single-column PK (doc_id)
+                    cols = conn.execute("PRAGMA table_info(tenant_documents);").fetchall()
+                    pk_cols = [c["name"] for c in cols if c["pk"] > 0]
+                    if pk_cols == ["doc_id"]:
+                        conn.execute("""
+                            CREATE TABLE tenant_documents_new (
+                                doc_id TEXT NOT NULL,
+                                tenant_id TEXT NOT NULL,
+                                filename TEXT NOT NULL,
+                                file_type TEXT NOT NULL,
+                                file_size_bytes INTEGER NOT NULL,
+                                title TEXT NOT NULL,
+                                source_repository TEXT NOT NULL,
+                                version TEXT NOT NULL,
+                                uploaded_at REAL NOT NULL,
+                                sha256_hash TEXT NOT NULL,
+                                chunk_count INTEGER NOT NULL,
+                                total_characters INTEGER NOT NULL,
+                                raw_text TEXT NOT NULL,
+                                chunks_json TEXT NOT NULL,
+                                PRIMARY KEY (tenant_id, doc_id)
+                            );
+                        """)
+                        conn.execute("""
+                            INSERT OR IGNORE INTO tenant_documents_new (
+                                doc_id, tenant_id, filename, file_type, file_size_bytes,
+                                title, source_repository, version, uploaded_at, sha256_hash,
+                                chunk_count, total_characters, raw_text, chunks_json
+                            )
+                            SELECT doc_id, tenant_id, filename, file_type, file_size_bytes,
+                                   title, source_repository, version, uploaded_at, sha256_hash,
+                                   chunk_count, total_characters, raw_text, chunks_json
+                            FROM tenant_documents;
+                        """)
+                        conn.execute("DROP TABLE tenant_documents;")
+                        conn.execute("ALTER TABLE tenant_documents_new RENAME TO tenant_documents;")
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_docs_tenant ON tenant_documents (tenant_id);")
             finally:
                 conn.close()
@@ -237,11 +274,24 @@ class TenantDocumentManager:
             try:
                 with conn:
                     conn.execute("""
-                        INSERT OR REPLACE INTO tenant_documents (
+                        INSERT INTO tenant_documents (
                             doc_id, tenant_id, filename, file_type, file_size_bytes,
                             title, source_repository, version, uploaded_at, sha256_hash,
                             chunk_count, total_characters, raw_text, chunks_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(tenant_id, doc_id) DO UPDATE SET
+                            filename = excluded.filename,
+                            file_type = excluded.file_type,
+                            file_size_bytes = excluded.file_size_bytes,
+                            title = excluded.title,
+                            source_repository = excluded.source_repository,
+                            version = excluded.version,
+                            uploaded_at = excluded.uploaded_at,
+                            sha256_hash = excluded.sha256_hash,
+                            chunk_count = excluded.chunk_count,
+                            total_characters = excluded.total_characters,
+                            raw_text = excluded.raw_text,
+                            chunks_json = excluded.chunks_json;
                     """, (
                         d_id, tenant_id, filename, ext, len(file_bytes),
                         doc_title, source_repository, version, now, sha256_hash,

@@ -621,6 +621,7 @@ def test_scenario_c_multistep_autonomous_task(decision_core):
             goal="Create result.txt verifying task completion",
             task_description="Multi-step creation and completion",
             tenant_id="tenant_scenario_c",
+            tenant_policies=["allow_sandbox_write"],
             verification_spec={"check_type": "file_exists", "target": "result.txt"},
         )
         res_run = loop.run_until_pause_or_finish(run.run_id, max_steps=5)

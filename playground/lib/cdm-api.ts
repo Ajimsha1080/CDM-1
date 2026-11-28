@@ -212,16 +212,27 @@ export interface MemoryRecordsResponse {
   episodic: MemoryRecord[];
   semantic_rules: Array<{
     rule_id: string;
-    condition: string;
-    action: string;
-    weight: number;
-    description: string;
+    domain?: string;
+    condition?: string;
+    condition_description?: string;
+    action?: string;
+    permitted_actions?: string[];
+    prohibited_actions?: string[];
+    weight?: number;
+    description?: string;
   }>;
   procedural: Array<{
     procedure_id: string;
-    name: string;
-    steps: string[];
-    success_rate: number;
+    domain?: string;
+    name?: string;
+    pattern_id?: string;
+    trigger_condition?: string;
+    steps?: string[];
+    action_sequence?: string[];
+    subtasks?: string[];
+    recipe?: string[];
+    required_validations?: string[];
+    success_rate?: number;
   }>;
 }
 
@@ -424,9 +435,7 @@ class CDMApiClient {
   }
 
   public async getDiagnostics(): Promise<DiagnosticsResponse> {
-    const res = await fetch(`${this.baseUrl}/v1/diagnostics`);
-    if (!res.ok) throw new Error("Failed to fetch system diagnostics");
-    return res.json();
+    return this.request<DiagnosticsResponse>("/v1/diagnostics");
   }
 
   // Decisions

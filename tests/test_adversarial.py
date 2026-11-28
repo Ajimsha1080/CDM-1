@@ -118,6 +118,8 @@ def test_budget_overrun_enforcement_step_and_cost():
         )
 
         # 1. Step budget limit test
+        from cdm.gate.policy_gate import ToolRiskClass, GateDecisionType
+        loop.policy_gate.configure_tenant_risk("default_tenant", {ToolRiskClass.EXECUTE: GateDecisionType.ALLOW})
         run_steps = loop.create_run(goal="Test Steps", task_description="Step loop", step_budget=2, cost_budget_usd=10.0)
         loop.step(run_steps.run_id) # Step 1
         loop.step(run_steps.run_id) # Step 2

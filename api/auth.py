@@ -26,6 +26,8 @@ class PersistentApiKeyManager:
         conn.execute("PRAGMA journal_mode=WAL;")
         return conn
 
+    VALID_ROLES = ("agent", "approver")
+
     def _init_db(self) -> None:
         with self._lock:
             conn = self._get_connection()
@@ -36,6 +38,7 @@ class PersistentApiKeyManager:
                         key_hash TEXT PRIMARY KEY,
                         tenant_id TEXT NOT NULL,
                         tier TEXT NOT NULL DEFAULT 'standard',
+                        role TEXT NOT NULL DEFAULT 'agent',
                         rate_limit_rpm INTEGER NOT NULL DEFAULT 120,
                         created_at REAL NOT NULL,
                         revoked INTEGER NOT NULL DEFAULT 0,
@@ -43,6 +46,10 @@ class PersistentApiKeyManager:
                     );
                     """
                 )
+                cur = conn.execute("PRAGMA table_info(api_keys);")
+                cols = {row[1] for row in cur.fetchall()}
+                if "role" not in cols:
+                    conn.execute("ALTER TABLE api_keys ADD COLUMN role TEXT NOT NULL DEFAULT 'agent';")
                 conn.commit()
             finally:
                 conn.close()
@@ -59,8 +66,11 @@ class PersistentApiKeyManager:
         tier: str = "standard",
         rate_limit_rpm: int = 120,
         label: Optional[str] = None,
+        role: str = "agent",
     ) -> str:
-        """Stores a new API key hash with tenant metadata."""
+        """Stores a new API key hash with tenant metadata and role."""
+        if role not in self.VALID_ROLES:
+            raise ValueError(f"Invalid API key role '{role}'. Must be one of {self.VALID_ROLES}.")
         k_hash = self.hash_key(raw_key)
         now = time.time()
         with self._lock:
@@ -68,10 +78,10 @@ class PersistentApiKeyManager:
             try:
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO api_keys (key_hash, tenant_id, tier, rate_limit_rpm, created_at, revoked, label)
-                    VALUES (?, ?, ?, ?, ?, 0, ?);
+                    INSERT OR REPLACE INTO api_keys (key_hash, tenant_id, tier, role, rate_limit_rpm, created_at, revoked, label)
+                    VALUES (?, ?, ?, ?, ?, ?, 0, ?);
                     """,
-                    (k_hash, tenant_id, tier, rate_limit_rpm, now, label),
+                    (k_hash, tenant_id, tier, role, rate_limit_rpm, now, label),
                 )
                 conn.commit()
             finally:
@@ -84,10 +94,11 @@ class PersistentApiKeyManager:
         tier: str = "standard",
         rate_limit_rpm: int = 120,
         label: Optional[str] = None,
+        role: str = "agent",
     ) -> Tuple[str, str]:
         """Generates a secure random 32-byte hexadecimal key."""
         raw_token = f"cdm_{tier}_{secrets.token_hex(24)}"
-        k_hash = self.register_key(raw_token, tenant_id, tier, rate_limit_rpm, label)
+        k_hash = self.register_key(raw_token, tenant_id, tier, rate_limit_rpm, label, role=role)
         return raw_token, k_hash
 
     PROHIBITED_DEMO_KEYS = {
@@ -109,7 +120,8 @@ class PersistentApiKeyManager:
             return None
 
         clean_key = raw_key.strip()
-        env = os.environ.get("CDM_ENV", "production").lower()
+        from cdm.config.env import get_env
+        env = get_env()
 
         # In production, immediately reject all demo / default credentials
         if env == "production" and clean_key in self.PROHIBITED_DEMO_KEYS:
@@ -123,7 +135,7 @@ class PersistentApiKeyManager:
                 cur = conn.cursor()
                 cur.execute(
                     """
-                    SELECT key_hash, tenant_id, tier, rate_limit_rpm, revoked
+                    SELECT key_hash, tenant_id, tier, role, rate_limit_rpm, revoked
                     FROM api_keys
                     WHERE key_hash = ?;
                     """,
@@ -132,12 +144,13 @@ class PersistentApiKeyManager:
                 row = cur.fetchone()
                 if not row:
                     return None
-                db_hash, tenant_id, tier, rpm, revoked = row
+                db_hash, tenant_id, tier, role, rpm, revoked = row
                 if revoked or not secrets.compare_digest(target_hash, db_hash):
                     return None
                 return {
                     "tenant_id": tenant_id,
                     "tier": tier,
+                    "role": role or "agent",
                     "rate_limit_rpm": rpm,
                 }
             finally:
@@ -163,7 +176,8 @@ class PersistentApiKeyManager:
         """Enforces P1: Production requires registered credentials in the persistent store.
         Prohibits satisfying auth checks via arbitrary environment variables or demo keys.
         """
-        env = os.environ.get("CDM_ENV", "production").lower()
+        from cdm.config.env import get_env
+        env = get_env()
         if env == "production":
             with self._lock:
                 conn = self._get_connection()

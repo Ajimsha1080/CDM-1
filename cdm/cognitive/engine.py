@@ -11,14 +11,11 @@ import uuid
 import logging
 import threading
 
-logger = logging.getLogger("cdm.cognitive.engine")
-
 from cdm.cognitive.state import (
     SharedCognitiveState,
     PerceptionResult,
     ContextFrame,
     WorkingMemoryState,
-    GoalNode,
     WorldState,
     ReasoningTrace,
     Plan,
@@ -39,7 +36,9 @@ from cdm.planning.planning_engine import PlanningEngine
 from cdm.learning.feedback import FeedbackCollector
 from cdm.inference.pipeline import CognitiveDecisionModel, DecisionResult
 from cdm.causal.causal_engine import CausalEngine
-from cdm.synthesis.answer_synthesizer import AnswerSynthesizer, ExternalInformationRetriever, SynthesizedAnswer
+from cdm.synthesis.answer_synthesizer import AnswerSynthesizer, ExternalInformationRetriever
+
+logger = logging.getLogger("cdm.cognitive.engine")
 
 
 class CognitiveEngine:

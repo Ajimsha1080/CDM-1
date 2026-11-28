@@ -24,6 +24,7 @@ def main():
 
     parser.add_argument("--tenant", type=str, help="Tenant ID for new key (required for --create)")
     parser.add_argument("--tier", type=str, default="standard", choices=["standard", "developer", "enterprise"], help="Key tier")
+    parser.add_argument("--role", type=str, default="agent", choices=["agent", "approver"], help="Key role ('agent' or 'approver')")
     parser.add_argument("--rpm", type=int, default=120, help="Rate limit in requests per minute")
     parser.add_argument("--label", type=str, default=None, help="Optional human-readable label")
 
@@ -39,10 +40,12 @@ def main():
             tier=args.tier,
             rate_limit_rpm=args.rpm,
             label=args.label,
+            role=args.role,
         )
         print("\n=== CDM-1 API Key Created Successfully ===")
         print(f"Tenant ID:   {args.tenant}")
         print(f"Tier:        {args.tier}")
+        print(f"Role:        {args.role}")
         print(f"Rate Limit:  {args.rpm} RPM")
         if args.label:
             print(f"Label:       {args.label}")
@@ -53,16 +56,16 @@ def main():
         conn = sqlite3.connect(args.db)
         try:
             cur = conn.cursor()
-            cur.execute("SELECT key_hash, tenant_id, tier, rate_limit_rpm, created_at, revoked, label FROM api_keys ORDER BY created_at DESC;")
+            cur.execute("SELECT key_hash, tenant_id, tier, role, rate_limit_rpm, created_at, revoked, label FROM api_keys ORDER BY created_at DESC;")
             rows = cur.fetchall()
             print(f"\nRegistered API Keys in {args.db}: ({len(rows)} total)")
-            print(f"{'Key Hash':<66} {'Tenant':<20} {'Tier':<12} {'RPM':<6} {'Status':<10} {'Label'}")
-            print("-" * 125)
+            print(f"{'Key Hash':<66} {'Tenant':<20} {'Tier':<12} {'Role':<10} {'RPM':<6} {'Status':<10} {'Label'}")
+            print("-" * 136)
             for r in rows:
-                k_hash, tenant, tier, rpm, created_at, revoked, label = r
+                k_hash, tenant, tier, role, rpm, created_at, revoked, label = r
                 status = "REVOKED" if revoked else "ACTIVE"
                 lbl = label or "-"
-                print(f"{k_hash:<66} {tenant:<20} {tier:<12} {rpm:<6} {status:<10} {lbl}")
+                print(f"{k_hash:<66} {tenant:<20} {tier:<12} {role:<10} {rpm:<6} {status:<10} {lbl}")
             print()
         finally:
             conn.close()

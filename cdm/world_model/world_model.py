@@ -4,8 +4,88 @@ its entities, relations, active constraints, and transition dynamics S_{t+1} = T
 """
 
 from typing import Dict, List, Optional, Any, Tuple
+import json
+import os
 import time
+import numpy as np
+from sklearn.linear_model import Ridge
 from cdm.cognitive.state import WorldState, WorldEntity, WorldRelation
+
+
+class LearnedTransitionPredictor:
+    """Data-driven transition predictor trained on (state, action, next_state) audit records."""
+
+    def __init__(self, min_samples: int = 10):
+        self.min_samples = min_samples
+        self.is_trained = False
+        self.metric_keys: List[str] = []
+        self.action_vocab: List[str] = []
+        self._models: Dict[str, Ridge] = {}
+
+    def _featurize(self, state_metrics: Dict[str, float], action: str) -> np.ndarray:
+        vec = [float(state_metrics.get(k, 0.0)) for k in self.metric_keys]
+        act_lower = action.lower()
+        for a in self.action_vocab:
+            vec.append(1.0 if a == act_lower else 0.0)
+        return np.asarray(vec, dtype=np.float64)
+
+    def fit(self, transitions: List[Tuple[Dict[str, float], str, Dict[str, float]]]) -> bool:
+        if len(transitions) < self.min_samples:
+            self.is_trained = False
+            return False
+        keys = set()
+        actions = set()
+        for s_t, act, s_next in transitions:
+            keys.update(s_t.keys())
+            keys.update(s_next.keys())
+            actions.add(act.lower())
+        self.metric_keys = sorted(keys)
+        self.action_vocab = sorted(actions)
+        if not self.metric_keys:
+            self.is_trained = False
+            return False
+
+        X = np.stack([self._featurize(s_t, act) for s_t, act, _ in transitions], axis=0)
+        self._models = {}
+        for k in self.metric_keys:
+            y = np.asarray([float(s_next.get(k, s_t.get(k, 0.0))) for s_t, _, s_next in transitions], dtype=np.float64)
+            reg = Ridge(alpha=1.0)
+            reg.fit(X, y)
+            self._models[k] = reg
+        self.is_trained = True
+        return True
+
+    def predict(self, state_metrics: Dict[str, float], action: str) -> Dict[str, float]:
+        if not self.is_trained:
+            raise RuntimeError("LearnedTransitionPredictor is not trained.")
+        x = self._featurize(state_metrics, action).reshape(1, -1)
+        return {k: float(reg.predict(x)[0]) for k, reg in self._models.items()}
+
+    @staticmethod
+    def load_transitions_from_audit(audit_dir: str) -> List[Tuple[Dict[str, float], str, Dict[str, float]]]:
+        """Extract (state_metrics, action, next_state_metrics) tuples from JSONL audit logs."""
+        transitions: List[Tuple[Dict[str, float], str, Dict[str, float]]] = []
+        if not audit_dir or not os.path.isdir(audit_dir):
+            return transitions
+        for fname in sorted(os.listdir(audit_dir)):
+            if not fname.endswith(".jsonl"):
+                continue
+            fpath = os.path.join(audit_dir, fname)
+            try:
+                with open(fpath, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        rec = json.loads(line)
+                        action = rec.get("action") or rec.get("tool")
+                        state_t = rec.get("state_before") or rec.get("state_metrics")
+                        state_next = rec.get("state_after") or rec.get("next_state_metrics")
+                        if action and isinstance(state_t, dict) and isinstance(state_next, dict):
+                            transitions.append((state_t, str(action), state_next))
+            except Exception:
+                continue
+        return transitions
 
 
 class WorldModel:
@@ -13,10 +93,22 @@ class WorldModel:
     Strictly isolates observed facts, inferred state, counterfactual simulated state, and predicted future state.
     """
 
-    def __init__(self, tenant_id: str = "default_tenant", session_id: str = "default_session"):
+    def __init__(
+        self,
+        tenant_id: str = "default_tenant",
+        session_id: str = "default_session",
+        transition_predictor: Optional[LearnedTransitionPredictor] = None,
+    ):
         self.tenant_id = tenant_id
         self.session_id = session_id
         self.state = WorldState(tenant_id=tenant_id, session_id=session_id)
+        self.transition_predictor = transition_predictor or LearnedTransitionPredictor()
+
+    def train_from_audit_trail(self, audit_dir: str, min_samples: int = 10) -> bool:
+        """Train the learned transition predictor from recorded audit-trail transitions."""
+        self.transition_predictor.min_samples = min_samples
+        transitions = LearnedTransitionPredictor.load_transitions_from_audit(audit_dir)
+        return self.transition_predictor.fit(transitions)
 
     def record_observed_fact(self, key: str, value: Any) -> None:
         """Records ground-truth empirical facts directly observed from perception or verified telemetry."""
@@ -92,6 +184,16 @@ class WorldModel:
         """
         params = action_params or {}
         simulated = (base_state or self.state).model_copy(deep=True)
+
+        if self.transition_predictor.is_trained:
+            predicted_metrics = self.transition_predictor.predict(simulated.environment_metrics, action)
+            simulated.environment_metrics.update(predicted_metrics)
+            simulated.simulated_state[f"transition_{action}"] = {
+                "action": action,
+                "parameters": params,
+                "mode": "learned_transition_predictor",
+            }
+            return simulated
 
         action_clean = action.lower()
         transition_delta = {"action": action, "parameters": params}

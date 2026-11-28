@@ -4,7 +4,7 @@ with strict mode enforcement (no silent mode fallback), typed responses,
 retries with backoff, and robust error handling.
 """
 
-from typing import Dict, List, Optional, Any, Union
+from typing import Dict, List, Optional, Any
 import time
 import requests
 from pydantic import BaseModel, Field

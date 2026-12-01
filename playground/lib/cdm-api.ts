@@ -294,6 +294,34 @@ export interface ReadinessResponse {
   timestamp: number;
 }
 
+export interface RefundCase {
+  case_id: string;
+  text: string;
+  details: Record<string, any>;
+  assessment: {
+    reasons: string[];
+    missing: string[];
+    injection_signals: string[];
+    facts: Record<string, { answer: "yes" | "no" | "unknown"; evidence: string; source: string }>;
+    precedents: Array<{ text: string; human_action: string; similarity: number }>;
+  };
+  proposed_action: string;
+  status: "pending" | "decided";
+  human_action?: string | null;
+  reviewer?: string | null;
+  note?: string | null;
+  created_at: number;
+}
+
+export interface RefundStats {
+  cases: number;
+  pending: number;
+  decided: number;
+  proposals_judged: number;
+  agreed: number;
+  agreement_rate: number | null;
+}
+
 // Client Class
 class CDMApiClient {
   private baseUrl: string;
@@ -366,7 +394,7 @@ class CDMApiClient {
       ...(options.headers as Record<string, string>),
     };
 
-    if (apiKey) {
+    if (apiKey && !headers["Authorization"]) {
       headers["Authorization"] = `Bearer ${apiKey}`;
     }
 
@@ -680,6 +708,34 @@ class CDMApiClient {
       method: "POST",
       body: JSON.stringify({ reason }),
     });
+  }
+
+  // Refund review
+  public async listRefundCases(status?: "pending" | "decided"): Promise<RefundCase[]> {
+    return this.request<RefundCase[]>(`/v1/refunds/cases?limit=100${status ? `&status=${status}` : ""}`);
+  }
+
+  public async createRefundCase(body: Record<string, any>): Promise<RefundCase> {
+    return this.request<RefundCase>("/v1/refunds/cases", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  public async decideRefundCase(
+    caseId: string,
+    action: string,
+    operatorId: string,
+    note: string,
+    approverKey: string
+  ): Promise<RefundCase> {
+    return this.request<RefundCase>(`/v1/refunds/cases/${encodeURIComponent(caseId)}/decision`, {
+      method: "POST",
+      body: JSON.stringify({ action, operator_id: operatorId, note: note || null }),
+      // Used for this request only and never stored
+      headers: approverKey ? { Authorization: `Bearer ${approverKey}` } : {},
+    }, true);
+  }
+
+  public async getRefundStats(): Promise<RefundStats> {
+    return this.request<RefundStats>("/v1/refunds/stats");
   }
 
   // Memory & World State

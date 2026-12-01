@@ -17,8 +17,10 @@ import {
   CircleDot,
   X,
   MessageSquareText,
+  ReceiptText,
 } from "lucide-react";
 import { useMobileNav } from "./MobileNavContext";
+import { cdmApi } from "../lib/cdm-api";
 
 const NAV_ITEMS = [
   {
@@ -52,6 +54,12 @@ const NAV_ITEMS = [
     badge: "Control",
   },
   {
+    name: "Refund Review",
+    href: "/refunds",
+    icon: ReceiptText,
+    badge: null,
+  },
+  {
     name: "Memory Store",
     href: "/memory",
     icon: Database,
@@ -67,13 +75,21 @@ const NAV_ITEMS = [
 
 export function Sidebar() {
   const pathname = usePathname();
-  const [latency, setLatency] = useState<number>(3);
+  const [latency, setLatency] = useState<number | null>(null);
   const { isOpen, close } = useMobileNav();
 
   useEffect(() => {
-    const interval = setInterval(() => {
-      setLatency(Math.floor(Math.random() * 3) + 2);
-    }, 4000);
+    const measure = async () => {
+      const started = performance.now();
+      try {
+        await cdmApi.getHealth();
+        setLatency(Math.round(performance.now() - started));
+      } catch {
+        setLatency(null);
+      }
+    };
+    measure();
+    const interval = setInterval(measure, 15000);
     return () => clearInterval(interval);
   }, []);
 
@@ -172,7 +188,7 @@ export function Sidebar() {
             <span className="w-2 h-2 rounded-full bg-[#16A34A]" />
             127.0.0.1:8000
           </span>
-          <span className="text-[#78716C]">{latency}ms latency</span>
+          <span className="text-[#78716C]">{latency === null ? "API unreachable" : `${latency}ms latency`}</span>
         </div>
         <div className="p-2.5 rounded-xl bg-white border border-[#E5E1D6] text-[10px] text-[#57534E] leading-relaxed font-sans flex items-center justify-between shadow-xs">
           <span className="font-medium text-[#292524]">Neural Production 158M</span>

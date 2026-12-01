@@ -63,6 +63,7 @@ class RefundAssessment(BaseModel):
     facts: Dict[str, RefundFact]
     requires_human_decision: bool = True
     injection_signals: List[str] = Field(default_factory=list)
+    precedents: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class _LLMFact(BaseModel):

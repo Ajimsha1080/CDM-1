@@ -21,6 +21,7 @@ class LearnedTransitionPredictor:
         self.metric_keys: List[str] = []
         self.action_vocab: List[str] = []
         self._models: Dict[str, Ridge] = {}
+        self.residual_std: Dict[str, float] = {}
 
     def _featurize(self, state_metrics: Dict[str, float], action: str) -> np.ndarray:
         vec = [float(state_metrics.get(k, 0.0)) for k in self.metric_keys]
@@ -47,11 +48,13 @@ class LearnedTransitionPredictor:
 
         X = np.stack([self._featurize(s_t, act) for s_t, act, _ in transitions], axis=0)
         self._models = {}
+        self.residual_std = {}
         for k in self.metric_keys:
             y = np.asarray([float(s_next.get(k, s_t.get(k, 0.0))) for s_t, _, s_next in transitions], dtype=np.float64)
             reg = Ridge(alpha=1.0)
             reg.fit(X, y)
             self._models[k] = reg
+            self.residual_std[k] = float(np.std(y - reg.predict(X)))
         self.is_trained = True
         return True
 
@@ -61,10 +64,50 @@ class LearnedTransitionPredictor:
         x = self._featurize(state_metrics, action).reshape(1, -1)
         return {k: float(reg.predict(x)[0]) for k, reg in self._models.items()}
 
+    def predict_interval(self, state_metrics: Dict[str, float], action: str, z: float = 1.96) -> Dict[str, Tuple[float, float]]:
+        """Rough ranges from how far predictions were off on the training records."""
+        return {
+            k: (v - z * self.residual_std[k], v + z * self.residual_std[k])
+            for k, v in self.predict(state_metrics, action).items()
+        }
+
+    @classmethod
+    def evaluate(
+        cls, transitions: List[Tuple[Dict[str, float], str, Dict[str, float]]], test_fraction: float = 0.3, min_samples: int = 50
+    ) -> Dict[str, Any]:
+        """Trains on the earlier transitions and compares errors on the later ones with 'nothing changes'."""
+        n_test = int(len(transitions) * test_fraction)
+        if len(transitions) < min_samples or n_test < 1:
+            return {"status": "not_enough_data", "transitions": len(transitions), "needed": min_samples}
+        train, test = transitions[:-n_test], transitions[-n_test:]
+        model = cls(min_samples=1)
+        model.fit(train)
+        model_err, same_err, inside, total = 0.0, 0.0, 0, 0
+        for before, action, after in test:
+            predicted, ranges = model.predict(before, action), model.predict_interval(before, action)
+            for k in set(after) & set(predicted):
+                scale = max(1.0, abs(after[k]))
+                model_err += abs(predicted[k] - after[k]) / scale
+                same_err += abs(before.get(k, 0.0) - after[k]) / scale
+                inside += ranges[k][0] - 1e-9 <= after[k] <= ranges[k][1] + 1e-9
+                total += 1
+        if not total:
+            return {"status": "no_shared_metrics", "transitions": len(transitions)}
+        return {
+            "status": "evaluated",
+            "train": len(train),
+            "test": len(test),
+            "model_error": round(model_err / total, 4),
+            "nothing_changes_error": round(same_err / total, 4),
+            "beats_nothing_changes": model_err < same_err,
+            "values_inside_95_range": round(inside / total, 4),
+        }
+
     @staticmethod
     def load_transitions_from_audit(audit_dir: str) -> List[Tuple[Dict[str, float], str, Dict[str, float]]]:
         """Extract (state_metrics, action, next_state_metrics) tuples from JSONL audit logs."""
         transitions: List[Tuple[Dict[str, float], str, Dict[str, float]]] = []
+        dated: List[Tuple[float, Tuple[Dict[str, float], str, Dict[str, float]]]] = []
         if not audit_dir or not os.path.isdir(audit_dir):
             return transitions
         for fname in sorted(os.listdir(audit_dir)):
@@ -82,13 +125,15 @@ class LearnedTransitionPredictor:
                         action = rec.get("action") or rec.get("tool") or (
                             proposed.get("tool") if isinstance(proposed, dict) else None
                         )
-                        state_t = rec.get("state_before") or rec.get("state_metrics")
-                        state_next = rec.get("state_after") or rec.get("next_state_metrics")
+                        # An empty state is valid: it is what a session starts with
+                        state_t = rec["state_before"] if rec.get("state_before") is not None else rec.get("state_metrics")
+                        state_next = rec["state_after"] if rec.get("state_after") is not None else rec.get("next_state_metrics")
                         if action and isinstance(state_t, dict) and isinstance(state_next, dict):
-                            transitions.append((state_t, str(action), state_next))
+                            dated.append((float(rec.get("timestamp") or 0.0), (state_t, str(action), state_next)))
             except Exception:
                 continue
-        return transitions
+        dated.sort(key=lambda item: item[0])
+        return [transition for _, transition in dated]
 
 
 class WorldModel:

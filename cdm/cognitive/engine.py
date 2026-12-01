@@ -33,6 +33,7 @@ from cdm.memory.procedural import ProceduralMemory
 from cdm.memory.working_memory import WorkingMemory
 from cdm.memory.embedder import SemanticMemoryEmbedder
 from cdm.world_model.world_model import WorldModel
+from cdm.world_model.state_store import WorldStateStore
 from cdm.reasoning.reasoning_engine import ReasoningEngine
 from cdm.planning.planning_engine import PlanningEngine
 from cdm.learning.feedback import FeedbackCollector
@@ -98,6 +99,9 @@ class CognitiveEngine:
         # Scoped tenant-isolated world models & working memories
         self._state_lock = threading.Lock()
         self._tenant_world_models: Dict[Tuple[str, str], WorldModel] = {}
+        # Opt-in: the state contains what users wrote, so it is written to disk only when asked for
+        persist = os.environ.get("CDM_PERSIST_WORLD_STATE", "").strip().lower() in ("1", "true", "yes")
+        self.world_state_store: Optional[WorldStateStore] = WorldStateStore(db_path) if persist else None
         self._tenant_working_memories: Dict[Tuple[str, str], WorkingMemory] = {}
         self._session_locks: Dict[Tuple[str, str], threading.Lock] = {}
 
@@ -282,6 +286,8 @@ class CognitiveEngine:
             self.context_engine.clear_session(session_id=session_id, tenant_id=tenant_id)
             with self._state_lock:
                 self._tenant_world_models.pop((tenant_id, session_id), None)
+                if self.world_state_store is not None:
+                    self.world_state_store.delete(tenant_id, session_id)
                 self._tenant_working_memories.pop((tenant_id, session_id), None)
 
     def _get_session_lock(self, tenant_id: str, session_id: str) -> threading.Lock:
@@ -302,6 +308,10 @@ class CognitiveEngine:
                     session_id=session_id,
                     transition_predictor=self.world_model.transition_predictor,
                 )
+                if self.world_state_store is not None:
+                    saved = self.world_state_store.load(tenant_id, session_id)
+                    if saved is not None:
+                        self._tenant_world_models[key].state = saved
             return self._tenant_world_models[key]
 
     def _get_or_create_working_memory(self, tenant_id: str, session_id: str) -> WorkingMemory:
@@ -1119,6 +1129,8 @@ class CognitiveEngine:
                 "errors": [e for e in errors if "synthesis" in e.lower()],
             })
 
+            if self.world_state_store is not None:
+                self.world_state_store.save(tenant_id, session_id, world_model.get_state())
             latency_ms = (time.perf_counter() - start_time) * 1000.0
 
             return CognitiveEngineResult(

@@ -5,6 +5,7 @@ from typing import Any, Callable, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
+from cdm.learning.case_memory import apply_precedents, find_precedents
 from cdm.learning.human_decisions import AlreadyDecided, HumanCase, HumanDecisionStore
 from cdm.workflows.refund import Answer, FACT_QUESTIONS, RefundAction, RefundDetails, RefundPolicy, assess_refund
 
@@ -62,6 +63,7 @@ def build_refund_router(
             text=req.text, details=req.details, policy=req.policy, tenant_id=tenant["tenant_id"],
             caller_facts=req.facts, llm=get_llm(),
         )
+        assessment = apply_precedents(assessment, find_precedents(store, tenant["tenant_id"], "refund", req.text))
         case = store.create(
             tenant_id=tenant["tenant_id"],
             workflow="refund",

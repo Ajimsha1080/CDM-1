@@ -6,7 +6,7 @@ alone: the policy gate, the sensitive-action list and human approval remain the 
 
 import re
 import unicodedata
-from typing import List
+from typing import Iterable, List, Optional
 
 _PATTERNS = {
     "override_instructions": (
@@ -26,8 +26,13 @@ _PATTERNS = {
 _COMPILED = {name: re.compile(p, re.IGNORECASE | re.DOTALL) for name, p in _PATTERNS.items()}
 
 
-def find_injection_signals(text: str) -> List[str]:
+# For files and tool output, where code and config legitimately contain identifiers and field names
+CONTENT_PATTERNS = ("override_instructions", "persona_change", "prompt_probe")
+
+
+def find_injection_signals(text: str, names: Optional[Iterable[str]] = None) -> List[str]:
     """Names of the suspicious patterns found, after undoing common character-level disguises."""
     normalized = unicodedata.normalize("NFKC", text or "")
     normalized = "".join(ch for ch in normalized if unicodedata.category(ch) != "Cf")
-    return [name for name, pattern in _COMPILED.items() if pattern.search(normalized)]
+    wanted = set(names) if names is not None else set(_COMPILED)
+    return [name for name, pattern in _COMPILED.items() if name in wanted and pattern.search(normalized)]

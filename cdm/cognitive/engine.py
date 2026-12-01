@@ -69,10 +69,16 @@ class CognitiveEngine:
         db_path: str = "experiments/cognitive_memory.db",
         production_mode: bool = False,
         decision_core: Optional[CognitiveDecisionModel] = None,
+        decision_engine: Optional[Any] = None,
     ):
         effective_model = decision_core if decision_core is not None else decision_model
         is_prod = production_mode or (os.environ.get("CDM_PRODUCTION_MODE", "").strip().lower() in ("1", "true", "yes"))
         self.production_mode = is_prod
+
+        # Optional replacement for choosing among candidates. Agent tool ranking keeps using the decision model.
+        if decision_engine is not None and is_prod:
+            raise RuntimeError("A replacement decision engine is not permitted in production mode.")
+        self.decision_engine = decision_engine
 
         if is_prod:
             self.verify_model_trust(effective_model)
@@ -510,7 +516,25 @@ class CognitiveEngine:
                     if _violation_applies_to(v, cand) and cand not in effective_prohibitions:
                         effective_prohibitions.append(cand)
 
-            if self.decision_core is None:
+            if self.decision_engine is not None and task != "agent_control_step":
+                try:
+                    cdm_result = self.decision_engine.decide(
+                        text=text,
+                        structured_features=struct_feats,
+                        task=task,
+                        candidates=candidate_list,
+                        prohibited_actions=effective_prohibitions,
+                    )
+                except Exception as e:
+                    logger.error(f"Decision engine failure: {e}")
+                    cdm_result = DecisionResult({
+                        "decision": "abstain", "confidence": 0.0, "calibrated": False, "used_neural_inference": False,
+                        "candidate_scores": {c: None for c in candidate_list}, "risk": 1.0,
+                        "predicted_outcome": {"error": "decision engine failure"}, "abstain": True,
+                        "abstention_reason": "Decision engine failure.",
+                        "provenance": {"error": "decision engine failure", "used_neural_inference": False},
+                    })
+            elif self.decision_core is None:
                 if self.production_mode:
                     raise RuntimeError(
                         "CognitiveEngine cannot process decisions without an initialized CDM-1 decision core model. "
@@ -1005,6 +1029,9 @@ class CognitiveEngine:
                     else "heuristic_fallback"
                 )
             )
+            engine_origin = (getattr(cdm_result, "data", None) or {}).get("confidence_origin")
+            if engine_origin:
+                conf_origin = engine_origin
             if llm_primary:
                 conf_origin = "llm_self_reported"
             r_origin = (

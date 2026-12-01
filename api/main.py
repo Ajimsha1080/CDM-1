@@ -26,6 +26,9 @@ import uvicorn
 
 from cdm import __version__
 from cdm.inference.pipeline import CognitiveDecisionModel
+from cdm.inference.engines import create_decision_engine
+from cdm.learning.human_decisions import HumanDecisionStore
+from api.refunds import build_refund_router
 from cdm.cognitive.engine import CognitiveEngine
 from cdm.agent.loop import AgentControlLoop, AgentStore
 from api.auth import PersistentApiKeyManager
@@ -405,7 +408,12 @@ async def lifespan(app: FastAPI):
             if not getattr(smoke_res, "used_neural_inference", False):
                 raise RuntimeError("CRITICAL PRODUCTION FAILURE: Production startup smoke test did not execute neural weights.")
 
+        engine_name = os.environ.get("CDM_DECISION_ENGINE", "auto").strip().lower()
+        replacement = (
+            create_decision_engine(engine_name, production_mode=is_prod) if engine_name in ("tabular", "llm") else None
+        )
         runtime_cognitive_engine = CognitiveEngine(
+            decision_engine=replacement,
             decision_model=runtime_model,
             db_path=MEMORY_DB_PATH,
             production_mode=is_prod,
@@ -1567,6 +1575,17 @@ def reject_agent_run(
         return AgentRunResponse(**updated_run.model_dump())
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+HUMAN_DECISIONS = HumanDecisionStore(MEMORY_DB_PATH)
+app.include_router(
+    build_refund_router(
+        authenticate=authenticate_and_rate_limit,
+        store=HUMAN_DECISIONS,
+        get_llm=lambda: getattr(runtime_cognitive_engine, "llm_cognition", None),
+        record_usage=USAGE_METER.record_request,
+    )
+)
 
 
 class AgentResumeRequest(BaseModel):

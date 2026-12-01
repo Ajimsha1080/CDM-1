@@ -1,0 +1,216 @@
+"""Cases and the human decisions made on them.
+
+This is how real labelled data accumulates: the system proposes, a person decides, and the decision is kept.
+A decision cannot be changed once made, and a case is exported for training only if the tenant allowed it.
+"""
+
+import json
+import os
+import sqlite3
+import threading
+import time
+import uuid
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field
+
+
+class HumanCase(BaseModel):
+    case_id: str
+    tenant_id: str
+    workflow: str
+    text: str
+    details: Dict[str, Any] = Field(default_factory=dict)
+    assessment: Dict[str, Any] = Field(default_factory=dict)
+    proposed_action: str
+    training_allowed: bool = False
+    created_at: float
+    status: str = "pending"  # 'pending' or 'decided'
+    human_action: Optional[str] = None
+    reviewer: Optional[str] = None
+    note: Optional[str] = None
+    decided_at: Optional[float] = None
+    outcome: Optional[Dict[str, Any]] = None
+
+
+class AlreadyDecided(ValueError):
+    """The case already has a decision."""
+
+
+class HumanDecisionStore:
+    """Tenant-isolated SQLite store of cases and decisions."""
+
+    def __init__(self, db_path: str):
+        self.db_path = db_path
+        self._lock = threading.Lock()
+        os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS human_cases (
+                    case_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL,
+                    workflow TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    details_json TEXT NOT NULL,
+                    assessment_json TEXT NOT NULL,
+                    proposed_action TEXT NOT NULL,
+                    training_allowed INTEGER NOT NULL,
+                    created_at REAL NOT NULL,
+                    status TEXT NOT NULL,
+                    human_action TEXT,
+                    reviewer TEXT,
+                    note TEXT,
+                    decided_at REAL,
+                    outcome_json TEXT,
+                    PRIMARY KEY (tenant_id, case_id)
+                );
+                """
+            )
+
+    class _Session:
+        def __init__(self, path: str, lock: threading.Lock):
+            self._path, self._lock = path, lock
+
+        def __enter__(self) -> sqlite3.Connection:
+            self._lock.acquire()
+            try:
+                self._conn = sqlite3.connect(self._path, timeout=30.0)
+                self._conn.row_factory = sqlite3.Row
+                self._conn.execute("PRAGMA journal_mode=WAL;")
+            except Exception:
+                self._lock.release()
+                raise
+            return self._conn
+
+        def __exit__(self, exc_type, exc, tb) -> None:
+            try:
+                if exc_type is None:
+                    self._conn.commit()
+                else:
+                    self._conn.rollback()
+            finally:
+                self._conn.close()
+                self._lock.release()
+
+    def _connect(self) -> "HumanDecisionStore._Session":
+        return self._Session(self.db_path, self._lock)
+
+    @staticmethod
+    def _to_case(row: sqlite3.Row) -> HumanCase:
+        data = dict(row)
+        data["details"] = json.loads(data.pop("details_json"))
+        data["assessment"] = json.loads(data.pop("assessment_json"))
+        outcome = data.pop("outcome_json")
+        data["outcome"] = json.loads(outcome) if outcome else None
+        data["training_allowed"] = bool(data["training_allowed"])
+        return HumanCase(**data)
+
+    def create(
+        self,
+        tenant_id: str,
+        workflow: str,
+        text: str,
+        details: Dict[str, Any],
+        assessment: Dict[str, Any],
+        proposed_action: str,
+        training_allowed: bool,
+    ) -> HumanCase:
+        case = HumanCase(
+            case_id=f"case_{uuid.uuid4().hex}", tenant_id=tenant_id, workflow=workflow, text=text, details=details,
+            assessment=assessment, proposed_action=proposed_action, training_allowed=training_allowed, created_at=time.time(),
+        )
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO human_cases (case_id, tenant_id, workflow, text, details_json, assessment_json,
+                    proposed_action, training_allowed, created_at, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending');
+                """,
+                (
+                    case.case_id, tenant_id, workflow, text, json.dumps(details), json.dumps(assessment),
+                    proposed_action, int(training_allowed), case.created_at,
+                ),
+            )
+        return case
+
+    def get(self, tenant_id: str, case_id: str) -> Optional[HumanCase]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM human_cases WHERE tenant_id = ? AND case_id = ?;", (tenant_id, case_id)
+            ).fetchone()
+        return self._to_case(row) if row else None
+
+    def list(self, tenant_id: str, status: Optional[str] = None, limit: int = 50) -> List[HumanCase]:
+        query, params = "SELECT * FROM human_cases WHERE tenant_id = ?", [tenant_id]
+        if status:
+            query += " AND status = ?"
+            params.append(status)
+        with self._connect() as conn:
+            rows = conn.execute(query + " ORDER BY created_at DESC LIMIT ?;", (*params, limit)).fetchall()
+        return [self._to_case(r) for r in rows]
+
+    def decide(
+        self, tenant_id: str, case_id: str, human_action: str, reviewer: str, note: Optional[str] = None
+    ) -> HumanCase:
+        if not reviewer.strip():
+            raise ValueError("A reviewer is required.")
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE human_cases SET status = 'decided', human_action = ?, reviewer = ?, note = ?, decided_at = ?
+                WHERE tenant_id = ? AND case_id = ? AND status = 'pending';
+                """,
+                (human_action, reviewer, note, time.time(), tenant_id, case_id),
+            )
+            changed = cur.rowcount == 1
+        case = self.get(tenant_id, case_id)
+        if case is None:
+            raise KeyError(case_id)
+        if not changed:
+            raise AlreadyDecided(f"Case {case_id} was already decided by {case.reviewer}.")
+        return case
+
+    def record_outcome(self, tenant_id: str, case_id: str, outcome: Dict[str, Any]) -> HumanCase:
+        """Stores what really happened after the decision (e.g. paid, reopened)."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE human_cases SET outcome_json = ? WHERE tenant_id = ? AND case_id = ? AND status = 'decided';",
+                (json.dumps(outcome), tenant_id, case_id),
+            )
+            changed = cur.rowcount == 1
+        case = self.get(tenant_id, case_id)
+        if case is None:
+            raise KeyError(case_id)
+        if not changed:
+            raise ValueError("An outcome can be recorded only after the case is decided.")
+        return case
+
+    def stats(self, tenant_id: str) -> Dict[str, Any]:
+        """How often people agreed with the proposal. Escalations are excluded: they propose no answer."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT status, proposed_action, human_action FROM human_cases WHERE tenant_id = ?;", (tenant_id,)
+            ).fetchall()
+        decided = [r for r in rows if r["status"] == "decided"]
+        judged = [r for r in decided if r["proposed_action"] != "act_human_review"]
+        agreed = sum(r["proposed_action"] == r["human_action"] for r in judged)
+        return {
+            "cases": len(rows),
+            "pending": len(rows) - len(decided),
+            "decided": len(decided),
+            "proposals_judged": len(judged),
+            "agreed": agreed,
+            "agreement_rate": round(agreed / len(judged), 4) if judged else None,
+        }
+
+    def trainable(self, tenant_id: Optional[str] = None) -> List[HumanCase]:
+        """Decided cases whose tenant allowed training, excluding texts flagged as possible attacks."""
+        query = "SELECT * FROM human_cases WHERE status = 'decided' AND training_allowed = 1"
+        params: List[Any] = []
+        if tenant_id:
+            query += " AND tenant_id = ?"
+            params.append(tenant_id)
+        with self._connect() as conn:
+            rows = conn.execute(query + " ORDER BY decided_at;", params).fetchall()
+        return [c for c in map(self._to_case, rows) if not c.assessment.get("injection_signals")]

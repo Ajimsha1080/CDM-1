@@ -107,6 +107,10 @@ class PredictiveNetworkConfig(BaseModel):
 
 
 class DecisionNetworkConfig(BaseModel):
+    enforce_uncertainty_gates: bool = Field(
+        default=False,
+        description="Abstain on predictive/candidate uncertainty. Enable only for models whose thresholds were tuned."
+    )
     num_priority_classes: int = Field(
         default=4,
         description="Priority levels: e.g. 0: Low, 1: Medium, 2: High, 3: Critical."

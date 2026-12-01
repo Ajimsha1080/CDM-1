@@ -323,6 +323,31 @@ class TenantDocumentManager:
             finally:
                 conn.close()
 
+    def iter_indexable_documents(self) -> List[Tuple[str, Dict[str, Any]]]:
+        """Returns (tenant_id, document) pairs in the retriever's index format, for rebuilding the search index."""
+        import json
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                rows = conn.execute(
+                    "SELECT doc_id, tenant_id, title, source_repository, version, chunks_json FROM tenant_documents;"
+                ).fetchall()
+            finally:
+                conn.close()
+        return [
+            (
+                r["tenant_id"],
+                {
+                    "doc_id": r["doc_id"],
+                    "title": r["title"],
+                    "source_repository": r["source_repository"],
+                    "version": r["version"],
+                    "chunks": [c["content"] for c in json.loads(r["chunks_json"])],
+                },
+            )
+            for r in rows
+        ]
+
     def get_document(self, doc_id: str, tenant_id: str) -> Optional[Dict[str, Any]]:
         """Retrieves complete document content and chunks for a tenant."""
         with self._lock:

@@ -28,7 +28,6 @@ from cdm.cognitive.state import (
     WorldState,
 )
 from cdm.perception.perception_engine import PerceptionEngine
-from cdm.perception.multimodal_processor import MultimodalProcessor
 from cdm.context.context_engine import ContextEngine
 from cdm.memory.storage import SQLiteMemoryStorage
 from cdm.memory.episodic import EpisodicMemory, MemoryRecord
@@ -108,7 +107,6 @@ class PerceptionBenchmark:
     def __init__(self, perception_engine: Optional[PerceptionEngine] = None):
         self.pe = perception_engine or PerceptionEngine()
         self.synthesizer = AnswerSynthesizer()
-        self.multimodal = MultimodalProcessor()
 
     def run(self) -> BenchmarkCategoryResult:
         metrics: Dict[str, BenchmarkMetric] = {}

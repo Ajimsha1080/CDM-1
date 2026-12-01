@@ -27,6 +27,7 @@ COPY --from=builder /root/.local /home/cdmuser/.local
 
 # Ensure path includes user site-packages
 ENV PATH=/home/cdmuser/.local/bin:$PATH \
+    PYTHONUSERBASE=/home/cdmuser/.local \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     CDM_ENV=production \
@@ -43,9 +44,9 @@ COPY experiments/release/cdm-1-general/ ./experiments/release/cdm-1-general/
 ENV HF_HOME=/home/cdmuser/.cache/huggingface
 
 # Prepare directories, pre-cache ModernBERT backbone, and assign permissions to non-root user
-RUN mkdir -p /app/experiments /home/cdmuser/.cache/huggingface \
+RUN mkdir -p /app/experiments /data /home/cdmuser/.cache/huggingface \
     && python scripts/cache_backbone.py \
-    && chown -R cdmuser:cdmuser /app /home/cdmuser
+    && chown -R cdmuser:cdmuser /app /data /home/cdmuser
 
 USER cdmuser
 

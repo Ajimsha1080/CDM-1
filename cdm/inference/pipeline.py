@@ -48,6 +48,12 @@ class DecisionResult:
         return f"<DecisionResult task={self.task} decision={self.decision} confidence={conf_str} abstain={self.abstain}>"
 
 
+# Internal tool ranking for the agent loop: the abstention signal comes from the YES/NO business-decision head,
+# which is not a judgement about tool choice, so it is reported (network_abstained) but advisory here.
+# Each concrete action is still validated and authorized individually by the PolicyGate.
+RANKING_ONLY_TASKS = frozenset({"agent_control_step"})
+
+
 class CognitiveDecisionModel:
     """High-level standalone inference engine for CDM-1 models.
     Supports neural execution with verified weights, or deterministic rule-based
@@ -270,6 +276,13 @@ class CognitiveDecisionModel:
 
         model_name = "CDM-1-RuleFallback"
         model_version = "1.0.0"
+        pred_output_summary = {
+            "decision": bin_decision_str,
+            "binary_prediction": bin_pred_val,
+            "confidence": confidence_val,
+            "risk": risk_val,
+            "priority": priority_str,
+        }
 
         from cdm.inference.provenance import PredictionProvenance
         prov_record = PredictionProvenance.create(
@@ -278,14 +291,9 @@ class CognitiveDecisionModel:
             artifact_hash=self.artifact_hash,
             tenant_id=tenant_id,
             task=task,
-            prediction_output={
-                "decision": bin_decision_str,
-                "binary_prediction": bin_pred_val,
-                "confidence": confidence_val,
-                "risk": risk_val,
-                "priority": priority_str,
-            },
+            prediction_output=pred_output_summary,
             estimated_risk=risk_val,
+            prediction_source="rule_based_fallback",
         )
 
         result_payload = {
@@ -312,6 +320,7 @@ class CognitiveDecisionModel:
                 "model_id": model_name,
                 "model_version": model_version,
                 "prediction_source": "rule_based_fallback",
+                "prediction_output": pred_output_summary,
                 "provenance": prov_record,
             },
         }
@@ -339,8 +348,12 @@ class CognitiveDecisionModel:
                 result_payload["candidate_scores"] = cand_scores
                 result_payload["heuristic_candidate_scores"] = cand_scores
                 if task == "choice" or task != "binary":
-                    result_payload["abstain"] = False
                     result_payload["decision"] = selected
+                    result_payload["network_abstained"] = abstain_val
+                    if task in RANKING_ONLY_TASKS:
+                        result_payload["abstain"] = False
+                    elif abstain_val:
+                        result_payload["abstention_reason"] = f"Uncertain: heuristic risk {risk_val:.2f} exceeds 0.90."
 
         return DecisionResult(result_payload)
 
@@ -352,9 +365,14 @@ class CognitiveDecisionModel:
         candidates: Optional[List[str]] = None,
         prohibited_actions: Optional[List[str]] = None,
         tenant_id: str = "default_tenant",
+        candidate_descriptions: Optional[Dict[str, str]] = None,
     ) -> DecisionResult:
-        """Run single inference decision."""
-        if self.is_fallback:
+        """Run single inference decision.
+
+        candidate_descriptions maps a candidate ID to the "name: description" text the model was trained on;
+        candidates without one are scored by their ID.
+        """
+        if self.is_fallback:  # rules ignore candidate descriptions
             return self._rule_based_decide(
                 text=text,
                 structured_features=structured_features,
@@ -393,8 +411,9 @@ class CognitiveDecisionModel:
 
         if candidates:
             num_cands = len(candidates)
+            descriptions = candidate_descriptions or {}
             c_tok = self.tokenizer(
-                candidates,
+                [descriptions.get(c) or c for c in candidates],
                 max_length=64,
                 padding="max_length",
                 truncation=True,
@@ -488,9 +507,19 @@ class CognitiveDecisionModel:
                 "model_id": model_name,
                 "model_version": model_version,
                 "prediction_source": "trained_model_prediction",
+                "prediction_output": pred_output_summary,
                 "provenance": prov_record,
             },
         }
+
+        for key in ("predictive_uncertainty", "candidate_uncertainty"):
+            val = dec.get(key)
+            result_payload[key] = round(float(val[0].item()), 4) if val is not None else None
+        cand_risk = pred.get("candidate_estimated_risk")
+        if candidates and cand_risk is not None:
+            result_payload["candidate_risks"] = {
+                c: round(float(cand_risk[0, i, 0].item()), 4) for i, c in enumerate(candidates)
+            }
 
         if candidates and cands_out is not None:
             is_abstained = bool(cands_out.get("abstained", [False])[0].item() if hasattr(cands_out.get("abstained"), "__getitem__") else False)
@@ -510,8 +539,21 @@ class CognitiveDecisionModel:
                     candidates[i]: round(choice_probs[i], 4) for i in range(len(candidates))
                 }
                 if task == "choice" or task != "binary":
-                    result_payload["abstain"] = False
+                    # The network's own abstention stands; it is never overridden by candidate selection.
                     result_payload["decision"] = candidates[sel_idx]
+                    result_payload["network_abstained"] = abstain_val
+                    if task in RANKING_ONLY_TASKS:
+                        result_payload["abstain"] = False
+                    else:
+                        # The YES/NO head alone says nothing about this choice, and the choice head is overconfident,
+                        # so report the lower of the two. Temperature scaling was never fitted for choices.
+                        result_payload["binary_confidence"] = confidence_val
+                        result_payload["confidence"] = min(confidence_val, float(choice_probs[sel_idx]))
+                        result_payload["calibrated"] = False
+                    if abstain_val and task not in RANKING_ONLY_TASKS:
+                        result_payload["abstention_reason"] = (
+                            f"Model uncertainty: decision network abstained (confidence {confidence_val:.3f})."
+                        )
 
         return DecisionResult(result_payload)
 

@@ -10,8 +10,6 @@ import os
 import sys
 import json
 import time
-import numpy as np
-from collections import defaultdict
 
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"

@@ -16,3 +16,6 @@ cryptography==50.0.0
 redis==8.0.1
 anthropic==0.116.0
 setuptools==84.1.0
+pypdf==5.9.0
+python-docx==1.2.0
+python-multipart==0.0.32

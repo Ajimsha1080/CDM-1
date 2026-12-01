@@ -54,37 +54,37 @@ class AnthropicProvider(BaseLLMProvider):
         if not user_assistant_msgs:
             user_assistant_msgs.append({"role": "user", "content": "Begin."})
 
-        retries = 0
-        backoff = 1.0
+        kwargs = {
+            "model": self.config.model_name,
+            "max_tokens": self.config.max_output_tokens,
+            "messages": user_assistant_msgs,
+            "output_config": {"effort": self.config.effort},
+            # If a safety classifier declines, the API retries on a fallback model within the same call
+            "betas": ["server-side-fallback-2026-07-01"],
+            "extra_body": {"fallbacks": "default"},
+        }
+        if system_prompt:
+            kwargs["system"] = system_prompt.strip()
+        # Sampling parameters (temperature, top_p, top_k) are rejected by the API and deliberately not sent.
 
+        import anthropic
+
+        attempt = 0
         while True:
             try:
-                kwargs = {
-                    "model": self.config.model_name,
-                    "max_tokens": 2048,
-                    "temperature": temperature,
-                    "messages": user_assistant_msgs,
-                }
-                if system_prompt:
-                    kwargs["system"] = system_prompt.strip()
-
-                response = self.client.messages.create(**kwargs)
-
-                raw_text = ""
-                for block in response.content:
-                    if getattr(block, "type", "") == "text":
-                        raw_text += block.text
-
-                in_tok = getattr(response.usage, "input_tokens", 0)
-                out_tok = getattr(response.usage, "output_tokens", 0)
-                return raw_text, in_tok, out_tok
-
-            except Exception as err:
-                retries += 1
-                if retries > self.config.max_retries:
-                    logger.error(f"Anthropic API call failed after {retries} attempts: {err}")
-                    raise RuntimeError(f"Anthropic API failed after retries: {err}") from err
-
-                wait_time = backoff * (self.config.backoff_factor ** (retries - 1))
-                logger.warning(f"Anthropic API error ({err}). Retrying in {wait_time:.2f}s (attempt {retries}/{self.config.max_retries})...")
+                response = self.client.beta.messages.create(**kwargs)
+                break
+            except (anthropic.RateLimitError, anthropic.InternalServerError, anthropic.APIConnectionError) as err:
+                # Includes timeouts. Other 4xx errors cannot succeed on retry and propagate immediately.
+                attempt += 1
+                if attempt > self.config.max_retries:
+                    raise RuntimeError(f"Anthropic API failed after {attempt} attempts: {err}") from err
+                wait_time = self.config.backoff_factor ** (attempt - 1)
+                logger.warning(f"Anthropic API error ({err}). Retrying in {wait_time:.2f}s (attempt {attempt})...")
                 time.sleep(wait_time)
+
+        if response.stop_reason in ("refusal", "max_tokens"):
+            raise RuntimeError(f"Anthropic response unusable: stop_reason={response.stop_reason}")
+
+        raw_text = "".join(block.text for block in response.content if block.type == "text")
+        return raw_text, response.usage.input_tokens, response.usage.output_tokens

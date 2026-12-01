@@ -223,7 +223,7 @@ def test_independent_evaluation_on_unseen_data():
     """Requirement 7: Verify performance across unseen test examples."""
     from cdm.data.curated_corpus import load_dataset_from_disk
     test_data = load_dataset_from_disk("datasets/test.jsonl")
-    assert len(test_data) == 150, f"Expected 150 test records, got {len(test_data)}"
+    assert len(test_data) == 200, f"Expected 200 test records, got {len(test_data)}"
 
     decision_model = CognitiveDecisionModel.from_pretrained(MODEL_DIR, local_files_only=True)
     correct_choices = 0

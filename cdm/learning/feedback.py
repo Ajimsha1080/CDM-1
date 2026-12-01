@@ -89,7 +89,8 @@ class FeedbackCollector:
                         discrepancy_score REAL NOT NULL,
                         timestamp REAL NOT NULL,
                         review_status TEXT NOT NULL,
-                        reviewer_id TEXT
+                        reviewer_id TEXT,
+                        verified_target_label_json TEXT
                     )
                 """)
                 conn.execute("""
@@ -109,6 +110,8 @@ class FeedbackCollector:
                 cols = [r[1] for r in conn.execute("PRAGMA table_info(feedback_events)").fetchall()]
                 if "reviewer_id" not in cols:
                     conn.execute("ALTER TABLE feedback_events ADD COLUMN reviewer_id TEXT")
+                if "verified_target_label_json" not in cols:
+                    conn.execute("ALTER TABLE feedback_events ADD COLUMN verified_target_label_json TEXT")
 
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_tenant ON feedback_events (tenant_id)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback_events (review_status)")
@@ -206,8 +209,9 @@ class FeedbackCollector:
                                 """
                                 INSERT INTO feedback_events
                                 (event_id, tenant_id, decision_id, predicted_decision_json, predicted_outcome_json,
-                                 verified_actual_outcome_json, decision_success, discrepancy_score, timestamp, review_status, reviewer_id)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 verified_actual_outcome_json, decision_success, discrepancy_score, timestamp, review_status, reviewer_id,
+                                 verified_target_label_json)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                 """,
                                 (
                                     event.event_id,
@@ -221,6 +225,7 @@ class FeedbackCollector:
                                     event.timestamp,
                                     event.review_status,
                                     event.reviewer_id,
+                                    json.dumps(event.verified_target_label) if event.verified_target_label is not None else None,
                                 ),
                             )
                         except sqlite3.IntegrityError as err:
@@ -246,6 +251,11 @@ class FeedbackCollector:
             timestamp=float(r["timestamp"]),
             review_status=r["review_status"],
             reviewer_id=r["reviewer_id"] if "reviewer_id" in r.keys() else None,
+            verified_target_label=(
+                json.loads(r["verified_target_label_json"])
+                if "verified_target_label_json" in r.keys() and r["verified_target_label_json"]
+                else None
+            ),
         )
 
     def get_failure_cases(self, tenant_id: Optional[str] = None) -> List[FeedbackEvent]:
@@ -288,13 +298,17 @@ class FeedbackCollector:
         new_status: str,
         tenant_id: Optional[str] = None,
         reviewer_id: Optional[str] = None,
+        verified_target_label: Optional[Union[str, int, Dict[str, Any]]] = None,
     ) -> bool:
         """Controlled human-in-the-loop review status update ('verified' or 'rejected_for_training').
         Thread-safe and durable across database-backed multi-process/restart environments.
         """
+        if new_status == "verified" and not (reviewer_id or "").strip():
+            raise ValueError("reviewer_id is required to mark feedback as verified.")
+        label_json = json.dumps(verified_target_label) if verified_target_label is not None else None
         with self._lock:
             updated = False
-            rev_id = reviewer_id or "human_auditor"
+            rev_id = reviewer_id
 
             if self.db_path and os.path.exists(self.db_path):
                 conn = self._get_connection()
@@ -302,13 +316,16 @@ class FeedbackCollector:
                     with conn:
                         if tenant_id:
                             cur = conn.execute(
-                                "UPDATE feedback_events SET review_status = ?, reviewer_id = ? WHERE event_id = ? AND tenant_id = ?",
-                                (new_status, rev_id if new_status == "verified" else None, event_id, tenant_id),
+                                "UPDATE feedback_events SET review_status = ?, reviewer_id = ?, "
+                                "verified_target_label_json = COALESCE(?, verified_target_label_json) "
+                                "WHERE event_id = ? AND tenant_id = ?",
+                                (new_status, rev_id if new_status == "verified" else None, label_json, event_id, tenant_id),
                             )
                         else:
                             cur = conn.execute(
-                                "UPDATE feedback_events SET review_status = ?, reviewer_id = ? WHERE event_id = ?",
-                                (new_status, rev_id if new_status == "verified" else None, event_id),
+                                "UPDATE feedback_events SET review_status = ?, reviewer_id = ?, "
+                                "verified_target_label_json = COALESCE(?, verified_target_label_json) WHERE event_id = ?",
+                                (new_status, rev_id if new_status == "verified" else None, label_json, event_id),
                             )
                         if cur.rowcount > 0:
                             updated = True
@@ -318,8 +335,9 @@ class FeedbackCollector:
             for e in self.events:
                 if e.event_id == event_id and (tenant_id is None or e.tenant_id == tenant_id):
                     e.review_status = new_status
-                    if new_status == "verified":
-                        e.reviewer_id = rev_id
+                    e.reviewer_id = rev_id if new_status == "verified" else None
+                    if verified_target_label is not None:
+                        e.verified_target_label = verified_target_label
                     updated = True
 
             return updated
@@ -395,8 +413,9 @@ class FeedbackCollector:
                     "example_id": f"FB-{ev.event_id}",
                     "tenant_id": ev.tenant_id,
                     "decision_id": ev.decision_id,
-                    "input_text": json.dumps(ev.predicted_decision, sort_keys=True),
-                    "structured_features": ev.verified_actual_outcome,
+                    # Inputs only: the observed outcome is a label and must never be fed back as a feature.
+                    "input_text": str(ev.predicted_decision.get("text") or json.dumps(ev.predicted_decision, sort_keys=True)),
+                    "structured_features": ev.predicted_decision.get("structured_features") or {},
                     "target_decision": {
                         "binary_decision": target_bin,
                         "selected_candidate_id": ev.predicted_decision.get("decision"),

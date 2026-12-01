@@ -65,6 +65,7 @@ tmp/
 *.key
 experiments/*.key
 experiments/agent_runs/
+experiments/sandboxes/
 experiments/checkpoints/
 
 # Playground Frontend (Node / Next.js)

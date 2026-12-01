@@ -36,6 +36,7 @@ def test_corrupt_empty_weights_raises_valueerror():
             CDMModel.from_pretrained(tmpdir)
 
 
+@pytest.mark.requires_weights
 def test_trained_checkpoint_loads_strictly_offline():
     release_path = "experiments/release/cdm-1-general"
     assert os.path.exists(release_path), "Release checkpoint directory must exist!"

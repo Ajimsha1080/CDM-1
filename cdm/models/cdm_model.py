@@ -8,10 +8,11 @@ import os
 import time
 import shutil
 import json
+from types import SimpleNamespace
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from safetensors.torch import save_file, load_file
+from safetensors.torch import save_file
 from safetensors import safe_open
 
 from cdm.config.model_config import CDMModelConfig
@@ -155,10 +156,7 @@ class CDMModel(nn.Module):
             candidate_embeddings=candidate_embeddings,
         )
 
-        # 4. Decision Network Output
-        decision_out = self.decision_network(cognitive_state=cognitive_state)
-
-        # 5. Candidate Scoring conditioned on cognitive state and predicted candidate outcomes/risks
+        # 4. Candidate Scoring conditioned on cognitive state and predicted candidate outcomes/risks
         candidate_out: Optional[Dict[str, torch.Tensor]] = None
         if candidate_embeddings is not None:
             cand_outcomes = (
@@ -177,6 +175,23 @@ class CDMModel(nn.Module):
                 existence_mask=existence_mask,
             )
 
+        # 5. Decision Network Output, informed by predictive and candidate uncertainty
+        candidate_uncertainty = None
+        if candidate_out is not None:
+            candidate_uncertainty = self._normalized_choice_entropy(
+                candidate_out["choice_probabilities"], constraint_mask, existence_mask
+            )
+        predictive_uncertainty = predictive_out["outcome_entropy"].detach()
+        enforce = self.config.decision.enforce_uncertainty_gates
+        decision_out = self.decision_network(
+            cognitive_state=cognitive_state,
+            predictive_uncertainty=predictive_uncertainty if enforce else None,
+            candidate_uncertainty=candidate_uncertainty if enforce else None,
+        )
+        # Always reported, even when not enforced as abstention criteria
+        decision_out["predictive_uncertainty"] = predictive_uncertainty
+        decision_out["candidate_uncertainty"] = candidate_uncertainty
+
         return {
             "cognitive_state": cognitive_state,
             "decision": decision_out,
@@ -184,6 +199,22 @@ class CDMModel(nn.Module):
             "candidates": candidate_out,
             "candidate_embeddings": candidate_embeddings,
         }
+
+    @staticmethod
+    def _normalized_choice_entropy(
+        probs: torch.Tensor,
+        constraint_mask: Optional[torch.Tensor] = None,
+        existence_mask: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Entropy of the candidate distribution scaled to [0, 1] by the number of permitted candidates."""
+        p = probs.detach()
+        valid = torch.ones_like(p)
+        for mask in (constraint_mask, existence_mask):
+            if mask is not None:
+                valid = valid * mask
+        entropy = -(p * torch.log(p.clamp(min=1e-9))).sum(dim=-1)
+        max_entropy = torch.log(valid.sum(dim=-1).clamp(min=2.0))
+        return (entropy / max_entropy).clamp(0.0, 1.0)
 
     def compute_multitask_loss(
         self,
@@ -420,6 +451,23 @@ class CDMModel(nn.Module):
             if os.path.isdir(stage_dir):
                 shutil.rmtree(stage_dir, ignore_errors=True)
 
+    @staticmethod
+    def _load_weights_incrementally(model: nn.Module, weights_path: str) -> Any:
+        """Copies one tensor at a time into the model, so loading never holds a second full copy of the weights."""
+        target = model.state_dict()
+        with safe_open(weights_path, framework="pt") as sf, torch.no_grad():
+            available = set(sf.keys())
+            for name in sorted(available & set(target)):
+                tensor = sf.get_tensor(name)
+                if tensor.shape != target[name].shape:
+                    raise RuntimeError(
+                        f"Checkpoint size mismatch for '{name}': expected {tuple(target[name].shape)}, got {tuple(tensor.shape)}."
+                    )
+                target[name].copy_(tensor)
+        return SimpleNamespace(
+            missing_keys=sorted(set(target) - available), unexpected_keys=sorted(available - set(target))
+        )
+
     @classmethod
     def from_pretrained(cls, load_directory: str, strict: bool = True) -> "CDMModel":
         """Instantiate and strictly load CDM-1 from a directory with config.json and model.safetensors.
@@ -473,9 +521,8 @@ class CDMModel(nn.Module):
         config = CDMModelConfig.from_dict(config_dict)
 
         model = cls(config)
-        state_dict = load_file(weights_path)
 
-        load_result = model.load_state_dict(state_dict, strict=False)
+        load_result = cls._load_weights_incrementally(model, weights_path)
         
         # Rigorously verify load_state_dict results - never ignore missing or unexpected keys
         critical_missing = [k for k in load_result.missing_keys if not k.startswith("language_encoder.transformer.")]

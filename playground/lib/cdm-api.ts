@@ -144,20 +144,15 @@ export interface CognitiveProcessResponse {
 }
 
 export interface AgentRunStep {
-  step_index: number;
-  state: string;
-  plan_step_id?: string;
-  action_name: string;
-  parameters: Record<string, any>;
-  tool_result?: any;
-  tool_success?: boolean;
-  observation?: string;
-  risk_assessed: number;
-  requires_approval: boolean;
-  approval_status: string;
-  operator_reason?: string;
-  error?: string;
-  timestamp: number;
+  step: number;
+  tool: string;
+  arguments?: Record<string, any>;
+  gate_decision?: string;
+  success?: boolean | null;
+  output?: any;
+  error?: string | null;
+  approved_by?: string;
+  decision_provenance?: { risk_estimate?: number | null } | null;
 }
 
 export interface AgentRunResponse {
@@ -166,7 +161,17 @@ export interface AgentRunResponse {
   session_id: string;
   goal: string;
   task_description: string;
-  status: "idle" | "running" | "paused_approval_required" | "completed" | "failed" | "terminated_budget_exceeded" | "abstained";
+  status:
+    | "running"
+    | "waiting_for_approval"
+    | "completed"
+    | "failed"
+    | "rejected"
+    | "paused"
+    | "loop_detected"
+    | "step_budget_exceeded"
+    | "cost_budget_exceeded"
+    | "inconclusive";
   step_count: number;
   step_budget: number;
   cost_budget_usd: number;
@@ -175,10 +180,9 @@ export interface AgentRunResponse {
   tool_call_count: number;
   history: AgentRunStep[];
   pending_action?: {
-    action: string;
-    parameters: Record<string, any>;
-    step_id?: string;
-    estimated_risk: number;
+    tool: string;
+    arguments: Record<string, any>;
+    reason?: string;
   } | null;
   pending_reason?: string | null;
   created_at: number;
@@ -654,7 +658,19 @@ class CDMApiClient {
   }
 
   public async approveAgentRun(runId: string): Promise<AgentRunResponse> {
-    return this.request<AgentRunResponse>(`/v1/agent/runs/${encodeURIComponent(runId)}/approve`, {
+    // Two steps by design: mint a token bound to the pending action, then spend it.
+    const base = `/v1/agent/runs/${encodeURIComponent(runId)}`;
+    const { approval_token } = await this.request<{ approval_token: string }>(`${base}/approval-token`, {
+      method: "POST",
+    });
+    return this.request<AgentRunResponse>(`${base}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ approval_token }),
+    });
+  }
+
+  public async resumeAgentRun(runId: string): Promise<AgentRunResponse> {
+    return this.request<AgentRunResponse>(`/v1/agent/runs/${encodeURIComponent(runId)}/resume`, {
       method: "POST",
     });
   }

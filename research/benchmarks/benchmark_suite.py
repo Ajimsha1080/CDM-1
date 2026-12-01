@@ -21,15 +21,13 @@ import os
 import sys
 import time
 import json
-import random
 import hashlib
 import psutil
-from typing import Dict, List, Any, Optional, Tuple
+from typing import Optional, Tuple
 from collections import defaultdict, Counter
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 from sklearn.linear_model import LogisticRegression
@@ -37,8 +35,6 @@ from sklearn.ensemble import RandomForestClassifier
 import xgboost as xgb
 from sklearn.metrics import (
     accuracy_score,
-    precision_score,
-    recall_score,
     f1_score,
     roc_auc_score,
     average_precision_score,

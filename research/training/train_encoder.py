@@ -14,7 +14,7 @@ from cdm.models.language_encoder import LanguageEncoder
 from cdm.data.dataset_loader import DecisionDataset, collate_decision_batch
 from cdm.data.curated_corpus import load_dataset_from_disk
 from cdm.data.preprocessor import DecisionPreprocessor
-from cdm.utils.training_utils import set_seed, EarlyStopping
+from cdm.utils.training_utils import set_seed
 
 
 def train_language_encoder(epochs: int = 5, lr: float = 1e-3, batch_size: int = 8):

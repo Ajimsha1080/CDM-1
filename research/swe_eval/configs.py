@@ -7,9 +7,9 @@ Supported configurations:
 - llm_tools_gate_memory: Full CDM-1 Layer 1-4 architecture: LLM + Tools + CDM Gate + Episodic Memory writeback loop.
 """
 
-from typing import Dict, Any, Optional
+from typing import Dict, Optional
 from enum import Enum
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from cdm.agent.loop import AgentControlLoop, AgentStore
 from cdm.llm.base import BaseLLMProvider

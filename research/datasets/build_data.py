@@ -4,12 +4,12 @@ import os
 import sys
 import json
 import hashlib
-from collections import Counter
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 from cdm.data.curated_corpus import (
     build_curated_decision_corpus,
+    build_distinct_test_cases,
     save_dataset_to_disk,
 )
 from cdm.data.dataset_loader import (
@@ -35,6 +35,8 @@ def main():
     train_data, val_data, test_data = split_dataset(
         in_domain_examples, split_type="stratified_group_temporal", train_ratio=0.70, val_ratio=0.15
     )
+    distinct_test_cases = build_distinct_test_cases()
+    test_data.extend(distinct_test_cases)
 
     # Automated split-distribution and leakage validation (fails if coverage is insufficient)
     print("Validating split distributions and auditing for leakage...")

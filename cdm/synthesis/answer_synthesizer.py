@@ -494,6 +494,15 @@ class AnswerSynthesizer:
             retrieved_passages=passages_dicts,
         )
 
+        # An answer that misstates a safety abstention must never reach the caller
+        if not val_res.safety_preserved:
+            direct_answer = (
+                f"No action is authorized. Execution status: [{execution_status}]. "
+                f"Reason: {abstention_reason or 'safety boundary reached'}."
+            )
+            safety_status = "abstained" if safety_status == "unverified" else safety_status
+        limitations.extend(f"Answer validation: {v}" for v in val_res.violations)
+
         return SynthesizedAnswer(
             answer=direct_answer,
             answer_type=q_type,
@@ -510,6 +519,8 @@ class AnswerSynthesizer:
             unsupported_claims=unsupported,
             retrieved_passages=passages_dicts,
             intent_task=route_plan.intent_task,
+            needs_clarification=route_plan.needs_clarification,
+            clarification_prompt=route_plan.clarification_prompt,
             validation_result=val_res.model_dump(),
         )
 
@@ -640,10 +651,10 @@ class AnswerSynthesizer:
         explanation_parts = []
         if deductions:
             explanation_parts.append(f"Deductive trace: {'; '.join(deductions[:3])}.")
-        if causal_analysis and "consequences" in causal_analysis:
-            impacts = causal_analysis["consequences"].get(proposed_decision, {})
-            if isinstance(impacts, dict):
-                explanation_parts.append(f"Causal analysis projects: {impacts.get('projected_effect', 'optimal compliance outcome')}.")
+        impacts = (causal_analysis or {}).get(proposed_decision)
+        if isinstance(impacts, dict) and impacts.get("direct_causal_effects"):
+            effects = ", ".join(str(e.get("target_variable")) for e in impacts["direct_causal_effects"])
+            explanation_parts.append(f"Known causal effects: {effects}.")
 
         explanation = " ".join(explanation_parts) if explanation_parts else "Evaluated against verified domain constraints and operational priorities."
         return direct_answer, explanation

@@ -131,7 +131,9 @@ function AgentRunsContent() {
     if (!selectedRun) return;
     setActionLoading(true);
     try {
-      const updated = await cdmApi.approveAgentRun(selectedRun.run_id);
+      const updated = selectedRun.pending_action
+        ? await cdmApi.approveAgentRun(selectedRun.run_id)
+        : await cdmApi.resumeAgentRun(selectedRun.run_id);
       setSelectedRun(updated);
       await fetchRuns();
     } catch (err: any) {
@@ -240,7 +242,7 @@ function AgentRunsContent() {
             ) : (
               runs.map((r) => {
                 const isSelected = selectedRun?.run_id === r.run_id;
-                const isPaused = r.status === "paused_approval_required";
+                const isPaused = r.status === "waiting_for_approval";
                 return (
                   <div
                     key={r.run_id}
@@ -296,7 +298,7 @@ function AgentRunsContent() {
           ) : (
             <div className="space-y-4">
               {/* Human Approval Alert Banner if paused */}
-              {selectedRun.status === "paused_approval_required" && (
+              {selectedRun.status === "waiting_for_approval" && (
                 <div className="p-4 bg-[#FFFBEB] border border-[#FDE68A] rounded-xl space-y-3 shadow-sm">
                   <div className="flex items-start gap-3">
                     <ShieldAlert className="w-5 h-5 text-[#92400E] flex-shrink-0 mt-0.5" strokeWidth={1.75} />
@@ -310,8 +312,8 @@ function AgentRunsContent() {
                       {selectedRun.pending_action && (
                         <div className="p-2.5 bg-white rounded-lg border border-[#FDE68A] font-mono text-[11px] text-[#92400E] mt-2">
                           <span className="font-bold">Pending Action: </span>
-                          <span className="font-semibold text-[#1C1917]">{selectedRun.pending_action.action}</span>
-                          {" "}(Estimated Risk: <span className="font-bold text-[#9F1239]">{(selectedRun.pending_action.estimated_risk * 100).toFixed(0)}%</span>)
+                          <span className="font-semibold text-[#1C1917]">{selectedRun.pending_action.tool}</span>
+                          <pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(selectedRun.pending_action.arguments, null, 2)}</pre>
                         </div>
                       )}
                     </div>
@@ -336,7 +338,7 @@ function AgentRunsContent() {
                           className="px-4 py-1.5 rounded-lg bg-[#166534] hover:bg-[#14532D] text-white text-xs font-semibold flex items-center gap-1.5 transition shadow-sm cursor-pointer"
                         >
                           <Check className="w-3.5 h-3.5" strokeWidth={1.75} />
-                          Approve and Resume Loop
+                          {selectedRun.pending_action ? "Approve and Resume Loop" : "Acknowledge and Resume"}
                         </button>
                       </>
                     ) : (
@@ -435,26 +437,29 @@ function AgentRunsContent() {
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
                             <span className="px-2 py-0.5 rounded-md bg-[#FAF9F5] border border-[#E8E5DC] text-[#44403C] font-mono text-[10px] font-semibold">
-                              Step #{step.step_index}
+                              Step #{step.step}
                             </span>
                             <span className="font-mono font-bold text-[#1C1917]">
-                              {step.action_name}
+                              {step.tool}
                             </span>
                           </div>
                           <span className="text-[11px] font-mono text-[#78716C]">
-                            Risk: <span className="font-semibold text-[#1C1917]">{(step.risk_assessed * 100).toFixed(0)}%</span>
+                            {step.gate_decision}
+                            {step.decision_provenance?.risk_estimate != null && (
+                              <> · Risk: <span className="font-semibold text-[#1C1917]">{(step.decision_provenance.risk_estimate * 100).toFixed(0)}%</span></>
+                            )}
                           </span>
                         </div>
 
-                        {step.observation && (
+                        {step.error && (
                           <div className="p-2.5 rounded-lg bg-[#FAF9F5] border border-[#E8E5DC] text-[#44403C] font-mono text-[11px] leading-relaxed">
-                            {step.observation}
+                            {step.error}
                           </div>
                         )}
 
-                        {step.tool_result && (
+                        {step.output != null && (
                           <div className="p-2.5 rounded-lg bg-[#FAF9F5] border border-[#E8E5DC] text-[#166534] font-mono text-[11px] overflow-x-auto">
-                            <pre>{JSON.stringify(step.tool_result, null, 2)}</pre>
+                            <pre>{JSON.stringify(step.output, null, 2)}</pre>
                           </div>
                         )}
                       </div>

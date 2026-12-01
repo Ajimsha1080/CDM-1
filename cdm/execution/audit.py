@@ -28,6 +28,8 @@ class AgentStepAuditRecord(BaseModel):
     gate_decision: Dict[str, Any]
     execution_result: Optional[Dict[str, Any]] = None
     verification_result: Optional[Dict[str, Any]] = None
+    state_before: Optional[Dict[str, float]] = None
+    state_after: Optional[Dict[str, float]] = None
     provenance_record: Dict[str, Any]
 
 
@@ -42,6 +44,8 @@ def _compute_record_hash(
     gate_decision: Dict[str, Any],
     execution_result: Optional[Dict[str, Any]],
     verification_result: Optional[Dict[str, Any]],
+    state_before: Optional[Dict[str, float]] = None,
+    state_after: Optional[Dict[str, float]] = None,
 ) -> str:
     payload = {
         "run_id": run_id,
@@ -55,6 +59,11 @@ def _compute_record_hash(
         "execution_result": execution_result,
         "verification_result": verification_result,
     }
+    # Only hashed when present so records written before these fields existed still verify.
+    if state_before is not None:
+        payload["state_before"] = state_before
+    if state_after is not None:
+        payload["state_after"] = state_after
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -69,8 +78,157 @@ class AuditTrailManager:
         self.audit_dir = audit_dir
         os.makedirs(self.audit_dir, exist_ok=True)
         self.head_db_path = os.path.join(self.audit_dir, "audit_heads.sqlite")
+        self.run_index_path = os.path.join(self.audit_dir, "run_index.jsonl")
         self._lock = threading.Lock()
         self._init_head_db()
+
+    def _read_run_index_entries(self) -> List[Dict[str, Any]]:
+        if not os.path.isfile(self.run_index_path):
+            return []
+        entries: List[Dict[str, Any]] = []
+        with open(self.run_index_path, "r", encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    entries.append(json.loads(line))
+        return entries
+
+    def _get_index_head(self, conn: Optional[sqlite3.Connection] = None) -> Optional[Tuple[int, str]]:
+        """Returns the (idx_seq, index_hash) the run index must end with, or None if never anchored."""
+        own = conn is None
+        c = conn or self._get_head_conn()
+        try:
+            row = c.execute("SELECT idx_seq, index_hash FROM audit_index_head WHERE id = 1;").fetchone()
+            return (int(row[0]), str(row[1])) if row else None
+        finally:
+            if own:
+                c.close()
+
+    def _append_run_index_unlocked(
+        self,
+        conn: sqlite3.Connection,
+        run_id: str,
+        tenant_id: str,
+        timestamp: float,
+        key_id: Optional[str] = None,
+    ) -> None:
+        """Append a signed, hash-chained entry to run_index.jsonl when a run first appears."""
+        existing = self._read_run_index_entries()
+        if any(e.get("run_id") == run_id for e in existing):
+            return
+        # Chain from the SQLite-anchored head, not from the file, so a truncated or deleted index stays detectable.
+        anchored = self._get_index_head(conn)
+        if anchored is not None:
+            idx_seq, prev_index_hash = anchored[0] + 1, anchored[1]
+        else:
+            idx_seq = len(existing) + 1
+            prev_index_hash = existing[-1]["index_hash"] if existing else "GENESIS"
+        index_payload = {
+            "idx_seq": idx_seq,
+            "prev_index_hash": prev_index_hash,
+            "run_id": run_id,
+            "tenant_id": tenant_id,
+            "timestamp": round(timestamp, 6),
+        }
+        canonical = json.dumps(index_payload, sort_keys=True, separators=(",", ":"), default=str)
+        index_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        signed_payload = {**index_payload, "index_hash": index_hash}
+        prov = PredictionProvenance.create(
+            model_id="CDM-1-Control-Loop",
+            model_version="1.0.0",
+            artifact_hash="agent_run_index_provenance",
+            execution_id=f"run_index_seq_{idx_seq}_{run_id}",
+            tenant_id=tenant_id,
+            task="agent_run_index",
+            prediction_output=signed_payload,
+            estimated_risk=0.0,
+            key_id=key_id,
+        )
+        entry = {
+            **signed_payload,
+            "key_id": prov.get("key_id", ""),
+            "provenance_record": prov,
+        }
+        with open(self.run_index_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+        conn.execute(
+            """
+            INSERT INTO audit_index_head (id, idx_seq, index_hash) VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET idx_seq = excluded.idx_seq, index_hash = excluded.index_hash;
+            """,
+            (idx_seq, index_hash),
+        )
+
+    def verify_run_index(self) -> Tuple[bool, List[str]]:
+        """Verify the global append-only signed run index and ensure no indexed run was deleted."""
+        anchored = self._get_index_head()
+        if not os.path.isfile(self.run_index_path) and anchored is None:
+            return True, []
+        entries = self._read_run_index_entries()
+        issues: List[str] = []
+        if anchored is not None:
+            tail = (entries[-1].get("idx_seq"), entries[-1].get("index_hash")) if entries else (0, "GENESIS")
+            if tail != anchored:
+                issues.append(
+                    f"Run index deleted or truncated: ends at seq {tail[0]}, expected anchored head seq {anchored[0]}."
+                )
+        expected_prev = "GENESIS"
+        expected_seq = 1
+
+        for entry in entries:
+            idx_seq = entry.get("idx_seq")
+            prev_hash = entry.get("prev_index_hash")
+            run_id = entry.get("run_id", "")
+            tenant_id = entry.get("tenant_id", "")
+            if idx_seq != expected_seq:
+                issues.append(f"Run index sequence mismatch: expected {expected_seq}, got {idx_seq}.")
+            if prev_hash != expected_prev:
+                issues.append(f"Run index hash chain broken at seq {idx_seq}.")
+
+            index_payload = {
+                "idx_seq": idx_seq,
+                "prev_index_hash": prev_hash,
+                "run_id": run_id,
+                "tenant_id": tenant_id,
+                "timestamp": entry.get("timestamp"),
+            }
+            canonical = json.dumps(index_payload, sort_keys=True, separators=(",", ":"), default=str)
+            recomputed = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+            if entry.get("index_hash") != recomputed:
+                issues.append(f"Run index hash mismatch at seq {idx_seq} (run '{run_id}').")
+
+            signed_payload = {**index_payload, "index_hash": entry.get("index_hash")}
+            valid, _, details = PredictionProvenance.validate(
+                provenance_dict=entry.get("provenance_record", {}),
+                expected_artifact_hash="agent_run_index_provenance",
+                expected_tenant_id=tenant_id,
+                expected_task="agent_run_index",
+                prediction_output=signed_payload,
+            )
+            if not valid:
+                issues.append(
+                    f"Run index signature invalid at seq {idx_seq} (run '{run_id}'): {details.get('reason')}"
+                )
+
+            if not os.path.isfile(self._get_run_file(run_id)):
+                issues.append(f"Indexed run '{run_id}' log file was deleted.")
+            if self.get_run_head(run_id) is None:
+                issues.append(f"Indexed run '{run_id}' SQLite head was deleted.")
+
+            expected_prev = entry.get("index_hash", "")
+            expected_seq += 1
+
+        return (len(issues) == 0), issues
+
+    def verify_all_runs(self) -> Tuple[bool, List[str]]:
+        """Verify the global signed run index and every indexed run's log chain."""
+        idx_ok, issues = self.verify_run_index()
+        for entry in self._read_run_index_entries():
+            rid = entry.get("run_id")
+            if rid:
+                ok, run_issues = self.verify_run(rid)
+                if not ok:
+                    issues.extend([f"[{rid}] {msg}" for msg in run_issues])
+        return (idx_ok and len(issues) == 0), issues
 
     def _get_head_conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.head_db_path, timeout=30.0)
@@ -89,6 +247,15 @@ class AuditTrailManager:
                             head_seq INTEGER NOT NULL,
                             head_hash TEXT NOT NULL,
                             updated_at REAL NOT NULL
+                        );
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS audit_index_head (
+                            id INTEGER PRIMARY KEY CHECK (id = 1),
+                            idx_seq INTEGER NOT NULL,
+                            index_hash TEXT NOT NULL
                         );
                         """
                     )
@@ -122,6 +289,8 @@ class AuditTrailManager:
         execution_result: Optional[Dict[str, Any]] = None,
         verification_result: Optional[Dict[str, Any]] = None,
         key_id: Optional[str] = None,
+        state_before: Optional[Dict[str, float]] = None,
+        state_after: Optional[Dict[str, float]] = None,
     ) -> AgentStepAuditRecord:
         """Creates a hash-chained, signed provenance record for the step and persists to disk + SQLite head."""
         with self._lock:
@@ -148,6 +317,8 @@ class AuditTrailManager:
                     gate_decision=gate_decision,
                     execution_result=execution_result,
                     verification_result=verification_result,
+                    state_before=state_before,
+                    state_after=state_after,
                 )
 
                 step_digest_payload = {
@@ -187,8 +358,19 @@ class AuditTrailManager:
                     gate_decision=gate_decision,
                     execution_result=execution_result,
                     verification_result=verification_result,
+                    state_before=state_before,
+                    state_after=state_after,
                     provenance_record=prov,
                 )
+
+                if seq == 1:
+                    self._append_run_index_unlocked(
+                        conn,
+                        run_id=run_id,
+                        tenant_id=tenant_id,
+                        timestamp=now,
+                        key_id=prov.get("key_id", ""),
+                    )
 
                 run_path = self._get_run_file(run_id)
                 with open(run_path, "a", encoding="utf-8") as f:
@@ -258,7 +440,11 @@ class AuditTrailManager:
                 gate_decision=rec.gate_decision,
                 execution_result=rec.execution_result,
                 verification_result=rec.verification_result,
+                state_before=rec.state_before,
+                state_after=rec.state_after,
             )
+            if rec.run_id != run_id:
+                issues.append(f"Record at seq {rec.seq} belongs to run '{rec.run_id}', not '{run_id}'.")
             if rec.record_hash != recomputed_hash:
                 issues.append(f"Record hash mismatch at seq {rec.seq} (record modified).")
 

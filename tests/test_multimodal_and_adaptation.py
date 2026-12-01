@@ -1,36 +1,9 @@
-"""Tests for CDM-1 Phase 3: Real Image Multimodal Processing, Adaptation Gatekeeper, and Cognitive Evaluation."""
+"""Tests for CDM-1 Phase 3: Adaptation Gatekeeper, and Cognitive Evaluation."""
 
-import io
-from PIL import Image
 import pytest
-from cdm.perception.multimodal_processor import MultimodalProcessor
 from cdm.learning.adaptation import AdaptationGatekeeper
 from cdm.evaluation.evaluator import CognitiveEvaluator
 from cdm.cognitive.state import CognitiveEngineResult, ReasoningTrace
-
-
-def test_multimodal_processor_real_image_bytes():
-    """Verify MultimodalProcessor parses raw PNG image bytes using PIL."""
-    # Create an in-memory 120x80 RGB test image
-    img = Image.new("RGB", (120, 80), color=(73, 109, 137))
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    raw_png_bytes = buf.getvalue()
-
-    processor = MultimodalProcessor()
-    res = processor.process_image(
-        image_data=raw_png_bytes,
-        image_name="test_screenshot.png",
-        image_metadata={"ocr_text": "Error Code 500: Internal Server Outage"},
-    )
-
-    assert res.modality == "image"
-    assert res.extraction_status == "success"
-    assert res.extracted_properties["resolution"] == "120x80"
-    assert res.extracted_properties["format"] == "PNG"
-    assert res.extracted_properties["color_mode"] == "RGB"
-    assert "Error Code 500" in res.extracted_text
-    assert res.extraction_confidence >= 0.95
 
 
 def test_adaptation_gatekeeper_multi_task_regression_gate():

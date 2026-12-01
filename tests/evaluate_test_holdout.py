@@ -4,6 +4,8 @@ import json
 import time
 import hashlib
 import torch
+import pytest
+pytestmark = pytest.mark.requires_weights
 sys.path.insert(0, os.path.abspath("."))
 from cdm.cognitive.engine import CognitiveEngine
 from cdm.data.curated_corpus import load_dataset_from_disk

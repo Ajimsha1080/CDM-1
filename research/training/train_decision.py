@@ -7,9 +7,7 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 import torch
-import torch.nn as nn
 from torch.utils.data import DataLoader
-from cdm.config.model_config import CDMModelConfig
 from cdm.models.cdm_model import CDMModel
 from cdm.data.dataset_loader import DecisionDataset, collate_decision_batch
 from cdm.data.curated_corpus import load_dataset_from_disk
@@ -17,13 +15,61 @@ from cdm.data.preprocessor import DecisionPreprocessor
 from cdm.utils.training_utils import set_seed
 
 
-def train_decision_heads(epochs: int = 10, lr: float = 1e-3, batch_size: int = 16):
+from typing import List, Optional
+import json
+from cdm.data.data_contracts import DecisionExample, TargetDecision
+
+
+def load_and_merge_training_data(
+    train_path: str = "research/datasets/train.jsonl",
+    staged_feedback_path: Optional[str] = None,
+) -> List[DecisionExample]:
+    """Load base training dataset and merge any staged human-verified feedback records."""
+    train_data = load_dataset_from_disk(train_path)
+    if staged_feedback_path and os.path.isfile(staged_feedback_path):
+        with open(staged_feedback_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                raw = json.loads(line)
+                try:
+                    ex = DecisionExample.model_validate(raw)
+                except Exception:
+                    td = raw.get("target_decision") or {}
+                    ex = DecisionExample(
+                        example_id=str(raw.get("example_id", "FB-0")),
+                        domain=str(raw.get("domain", "customer_support")),
+                        input_text=str(raw.get("input_text", "")),
+                        structured_features=raw.get("structured_features") or {},
+                        target_decision=TargetDecision(
+                            binary_decision=td.get("binary_decision"),
+                            selected_candidate_id=td.get("selected_candidate_id"),
+                        ),
+                    )
+                train_data.append(ex)
+    return train_data
+
+
+def train_decision_heads(
+    epochs: int = 10,
+    lr: float = 1e-3,
+    batch_size: int = 16,
+    train_path: str = "research/datasets/train.jsonl",
+    val_path: str = "research/datasets/val.jsonl",
+    staged_feedback_path: Optional[str] = None,
+    base_model_path: Optional[str] = None,
+):
+    """Trains decision heads, fine-tuning from base_model_path when given (otherwise from fresh heads)."""
     set_seed(42)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"=== STAGES 4 & 5: Training Decision Heads & Candidate Selection on {device} ===")
 
-    train_data = load_dataset_from_disk("datasets/train.jsonl")
-    val_data = load_dataset_from_disk("datasets/val.jsonl")
+    train_data = load_and_merge_training_data(
+        train_path=train_path,
+        staged_feedback_path=staged_feedback_path,
+    )
+    val_data = load_dataset_from_disk(val_path)
 
     preprocessor = DecisionPreprocessor()
     train_ds = DecisionDataset(train_data, preprocessor)
@@ -31,7 +77,7 @@ def train_decision_heads(epochs: int = 10, lr: float = 1e-3, batch_size: int = 1
 
     train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_decision_batch)
 
-    model = CDMModel().to(device)
+    model = (CDMModel.from_pretrained(base_model_path) if base_model_path else CDMModel()).to(device)
     model.language_encoder.freeze_backbone()
 
     # Optimize decision network and candidate scorer
@@ -57,13 +103,16 @@ def train_decision_heads(epochs: int = 10, lr: float = 1e-3, batch_size: int = 1
 
             cand_ids = batch.get("candidate_input_ids")
             cand_att = batch.get("candidate_attention_mask")
-            cand_masks = batch.get("candidate_masks")
+            constraint_mask = batch.get("constraint_mask")
+            existence_mask = batch.get("existence_mask")
             if cand_ids is not None:
                 cand_ids = cand_ids.to(device)
             if cand_att is not None:
                 cand_att = cand_att.to(device)
-            if cand_masks is not None:
-                cand_masks = cand_masks.to(device)
+            if constraint_mask is not None:
+                constraint_mask = constraint_mask.to(device)
+            if existence_mask is not None:
+                existence_mask = existence_mask.to(device)
 
             optimizer.zero_grad()
             outputs = model(
@@ -74,7 +123,8 @@ def train_decision_heads(epochs: int = 10, lr: float = 1e-3, batch_size: int = 1
                 categorical_indices=cat_idx,
                 candidate_input_ids=cand_ids,
                 candidate_attention_mask=cand_att,
-                candidate_masks=cand_masks,
+                constraint_mask=constraint_mask,
+                existence_mask=existence_mask,
             )
             loss, _ = model.compute_multitask_loss(outputs, targets)
             loss.backward()

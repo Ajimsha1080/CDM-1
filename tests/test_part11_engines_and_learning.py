@@ -50,10 +50,13 @@ def test_compare_engines_reports_metrics_and_cis(tmp_path):
         output_path=str(out_file),
     )
     assert out_file.exists()
-    assert report["sample_size"] == 150
+    assert report["sample_size"] == 200
+    assert report["distinct_sample_size"] >= 60
     for key in ("logistic_regression", "gradient_boosting", "rule_fallback"):
         m = report["engines"][key]
-        assert m["n"] == 150
+        assert m["n"] == 200
+        dm = report["distinct_engines"][key]
+        assert dm["n"] >= 60
         assert 0.0 <= m["accuracy"] <= 1.0
         assert len(m["accuracy_95ci"]) == 2
         assert 0.0 <= m["macro_f1"] <= 1.0

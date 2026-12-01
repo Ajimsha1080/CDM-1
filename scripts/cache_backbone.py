@@ -5,8 +5,6 @@ Hugging Face cache directory so CDM-1 can operate completely offline with local_
 """
 
 import sys
-import os
-from pathlib import Path
 
 PINNED_MODEL_NAME = "answerdotai/ModernBERT-base"
 PINNED_REVISION = "8949b909ec900327062f0ebf497f51aef5e6f0c8"
@@ -28,7 +26,7 @@ def cache_backbone(model_name: str = PINNED_MODEL_NAME, revision: str = PINNED_R
     model = AutoModel.from_pretrained(model_name, revision=revision)
     total_params = sum(p.numel() for p in model.parameters())
     print(f"          Model cached successfully ({total_params:,} parameters).")
-    print(f"\n[+] SUCCESS: ModernBERT backbone cached. CDM-1 can now start with local_files_only=True in offline environments.")
+    print("\n[+] SUCCESS: ModernBERT backbone cached. CDM-1 can now start with local_files_only=True in offline environments.")
 
 
 def main():

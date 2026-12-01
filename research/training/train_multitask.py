@@ -4,7 +4,7 @@ predictive forward outcomes, risk estimation, and multi-head decisions.
 Logs every individual loss and ensures candidate scorer receives gradient updates.
 """
 
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any
 import os
 import sys
 import json
@@ -15,7 +15,6 @@ from collections import defaultdict
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 import torch
-import torch.nn as nn
 from torch.utils.data import DataLoader
 from cdm.config.model_config import CDMModelConfig
 from cdm.models.cdm_model import CDMModel

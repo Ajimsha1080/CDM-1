@@ -21,7 +21,7 @@ import math
 import statistics
 import tempfile
 import argparse
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent

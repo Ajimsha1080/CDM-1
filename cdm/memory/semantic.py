@@ -3,8 +3,8 @@ Stores and queries domain facts, policy rules, and prohibited action constraints
 backed by persistent storage with tenant isolation.
 """
 
-from typing import List, Optional
-from pydantic import BaseModel
+from typing import Any, Dict, List, Optional
+from pydantic import BaseModel, Field
 from cdm.memory.storage import BaseMemoryStorage, SQLiteMemoryStorage
 
 
@@ -13,6 +13,7 @@ class PolicyRule(BaseModel):
     tenant_id: str = "default_tenant"
     domain: str
     condition_description: str
+    condition: Dict[str, Any] = Field(default_factory=dict)
     permitted_actions: List[str]
     prohibited_actions: List[str]
     version: str = "1.0.0"

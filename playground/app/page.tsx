@@ -748,7 +748,7 @@ print("Abstention Gate:", decision.abstain)`;
                         className={`px-2.5 py-0.5 rounded-full font-mono text-[10px] font-semibold ${
                           run.status === "completed"
                             ? "bg-[#EDF7F2] text-[#166534] border border-[#B7E4C7]"
-                            : run.status === "paused_approval_required"
+                            : run.status === "waiting_for_approval"
                             ? "bg-[#FFFBEB] text-[#92400E] border border-[#FDE68A]"
                             : "bg-[#F5F3ED] text-[#57534E] border border-[#E5E2D8]"
                         }`}

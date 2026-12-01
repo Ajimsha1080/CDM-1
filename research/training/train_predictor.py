@@ -8,9 +8,7 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 import torch
-import torch.nn as nn
 from torch.utils.data import DataLoader
-from cdm.config.model_config import CDMModelConfig
 from cdm.models.cdm_model import CDMModel
 from cdm.data.dataset_loader import DecisionDataset, collate_decision_batch
 from cdm.data.curated_corpus import load_dataset_from_disk
@@ -56,13 +54,16 @@ def train_predictive_network(epochs: int = 10, lr: float = 1e-3, batch_size: int
 
             cand_ids = batch.get("candidate_input_ids")
             cand_att = batch.get("candidate_attention_mask")
-            cand_masks = batch.get("candidate_masks")
+            constraint_mask = batch.get("constraint_mask")
+            existence_mask = batch.get("existence_mask")
             if cand_ids is not None:
                 cand_ids = cand_ids.to(device)
             if cand_att is not None:
                 cand_att = cand_att.to(device)
-            if cand_masks is not None:
-                cand_masks = cand_masks.to(device)
+            if constraint_mask is not None:
+                constraint_mask = constraint_mask.to(device)
+            if existence_mask is not None:
+                existence_mask = existence_mask.to(device)
 
             optimizer.zero_grad()
             outputs = model(
@@ -73,7 +74,8 @@ def train_predictive_network(epochs: int = 10, lr: float = 1e-3, batch_size: int
                 categorical_indices=cat_idx,
                 candidate_input_ids=cand_ids,
                 candidate_attention_mask=cand_att,
-                candidate_masks=cand_masks,
+                constraint_mask=constraint_mask,
+                existence_mask=existence_mask,
             )
             loss, loss_dict = model.compute_multitask_loss(outputs, targets)
             loss.backward()

@@ -166,6 +166,17 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Generate Ephemeral Bootstrap API Key
+        run: |
+          # Production startup requires a registered key, so it must exist before the container starts
+          RAW_KEY="cdm_ci_$(openssl rand -hex 24)"
+          echo "::add-mask::$RAW_KEY"
+          echo "RAW_KEY=$RAW_KEY" >> "$GITHUB_ENV"
+          echo "CDM_BOOTSTRAP_API_KEY_HASH=$(printf '%s' "$RAW_KEY" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "CDM_BOOTSTRAP_TENANT_ID=ci_tenant" >> "$GITHUB_ENV"
 
       - name: Build Docker Container
         run: |
@@ -174,6 +185,7 @@ jobs:
       - name: Start Service via Docker Compose
         env:
           CDM_HMAC_SECRET: ci-ephemeral-hmac-secret-at-least-32-bytes-long
+          CDM_LLM_PROVIDER: mock
         run: |
           docker compose up -d
 
@@ -210,19 +222,6 @@ jobs:
       - name: Live Container API Testing (Decisions & Agent Control Loop)
         run: |
           set -e
-          echo "=== 1. Generate Tenant API Key inside Running Container ==="
-          RAW_KEY=$(docker compose exec -T cdm-api python -c "
-          from api.auth import PersistentApiKeyManager
-          import os
-          db = os.environ.get('CDM_KEY_DB', '/data/api_keys.sqlite')
-          if not os.path.exists(os.path.dirname(db)) and not os.path.isabs(db):
-              db = 'experiments/api_keys.sqlite'
-          mgr = PersistentApiKeyManager(db)
-          key, _ = mgr.generate_key('ci_tenant', tier='developer')
-          print(key)
-          ")
-          echo "Generated CI Tenant Key: ${RAW_KEY:0:12}..."
-
           echo "=== 2. Call POST /v1/decisions with Real Key ==="
           DEC_STATUS=$(curl -s -o /tmp/dec_resp.json -w "%{http_code}" -X POST http://localhost:8000/v1/decisions \
             -H "Content-Type: application/json" \
@@ -251,5 +250,7 @@ jobs:
 
       - name: Stop Docker Compose Services
         if: always()
+        env:
+          CDM_HMAC_SECRET: ci-ephemeral-hmac-secret-at-least-32-bytes-long
         run: |
           docker compose down

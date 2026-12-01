@@ -6,7 +6,7 @@ held-out domains (N=8), and OOD partitions (N=5), with genuine 6-arm ablation st
 multi-seed evaluations with 95% confidence intervals, and automated failure analysis.
 """
 
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, List, Any
 import os
 import sys
 import json
@@ -18,16 +18,12 @@ import numpy as np
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 from cdm.cognitive.engine import CognitiveEngine
-from cdm.cognitive.state import CognitiveEngineResult
 from cdm.perception.perception_engine import PerceptionEngine
 from cdm.context.context_engine import ContextEngine
 from cdm.memory.working_memory import WorkingMemory
-from cdm.memory.storage import SQLiteMemoryStorage
-from cdm.memory.episodic import EpisodicMemory, MemoryRecord
 from cdm.world_model.world_model import WorldModel
 from cdm.reasoning.reasoning_engine import ReasoningEngine
 from cdm.planning.planning_engine import PlanningEngine
-from cdm.inference.pipeline import CognitiveDecisionModel
 
 
 def evaluate_perception_capability(test_records: List[Dict[str, Any]]) -> Dict[str, Any]:

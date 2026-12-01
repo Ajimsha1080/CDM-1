@@ -122,6 +122,12 @@ def _parse_decimal_value(val: Any, key_name: str) -> Tuple[Optional[Decimal], Op
     return None, "stage_a:invalid_numeric_type", f"Financial validation error: Invalid non-numeric type for monetary argument '{key_name}'."
 
 
+def _is_cent_denominated_key(key: str) -> bool:
+    """True only when 'cent(s)' is a whole word in the key (amount_cents, amountCents), never a substring (recent, percent)."""
+    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", str(key))
+    return any(w.lower() in ("cent", "cents") for w in words)
+
+
 def _scan_monetary_args(obj: Any) -> Tuple[List[Decimal], Optional[str], Optional[str], Optional[str]]:
     """Recursively, case-insensitively scans args for monetary keys and currencies.
     Returns (amounts, currency_error_rule, currency_error_msg, amount_error_msg).
@@ -139,7 +145,8 @@ def _scan_monetary_args(obj: Any) -> Tuple[List[Decimal], Optional[str], Optiona
                         f"Financial policy violation: Unsupported or unapproved currency '{curr_str}'.",
                         None,
                     )
-            if any(tok in k_low for tok in MONETARY_KEY_TOKENS):
+            is_cent_key = _is_cent_denominated_key(k)
+            if is_cent_key or any(tok in k_low for tok in MONETARY_KEY_TOKENS):
                 if isinstance(v, (dict, list, tuple)):
                     sub_amts, c_rule, c_err, a_err = _scan_monetary_args(v)
                     if c_err or a_err:
@@ -150,6 +157,8 @@ def _scan_monetary_args(obj: Any) -> Tuple[List[Decimal], Optional[str], Optiona
                     if err_msg:
                         return amounts, rule_tag, None, err_msg
                     if dec_val is not None:
+                        if is_cent_key:
+                            dec_val = dec_val / Decimal("100")
                         amounts.append(dec_val)
             elif isinstance(v, (dict, list, tuple)):
                 sub_amts, c_rule, c_err, a_err = _scan_monetary_args(v)
@@ -180,7 +189,11 @@ def _inspect_shell_command(cmd_str: str, allowed_executables: set) -> Optional[s
         return "Action pipes output into an interactive shell or interpreter."
 
     try:
-        tokens = shlex.split(cmd_str)
+        # punctuation_chars splits unspaced operators ("a;b", "a&b"); newlines also separate commands in sh.
+        lexer = shlex.shlex(re.sub(r"[\r\n]+", " ; ", cmd_str), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
     except ValueError as e:
         return f"Malformed shell command syntax (shlex parse error): {e}"
 
@@ -191,7 +204,8 @@ def _inspect_shell_command(cmd_str: str, allowed_executables: set) -> Optional[s
     segments: List[List[str]] = []
     curr: List[str] = []
     for tok in tokens:
-        if tok in (";", "&&", "||", "|"):
+        is_operator = tok not in (">&", "<&", ">|") and set(tok) <= set(";&|()<>") and bool(set(tok) & set(";&|()"))
+        if is_operator:
             if curr:
                 segments.append(curr)
                 curr = []
@@ -458,8 +472,17 @@ class PolicyGate:
         if world_state:
             target_id = action.args.get("ticket_id") or action.args.get("order_id") or action.args.get("user_id")
             if target_id and hasattr(world_state, "entities"):
-                known_entities = getattr(world_state, "entities", {})
-                if known_entities and target_id not in known_entities:
+                # Perception stores entities under generated IDs; the real-world identifier is in properties["name"].
+                known_ids = set()
+                for ent_id, ent in (getattr(world_state, "entities", {}) or {}).items():
+                    ent_type = str(getattr(ent, "entity_type", ""))
+                    if ent_type in ("monetary", "ip_address", "error_code") or ent_type.startswith("llm_"):
+                        continue
+                    known_ids.add(str(ent_id).lower())
+                    ent_name = (getattr(ent, "properties", None) or {}).get("name")
+                    if ent_name:
+                        known_ids.add(str(ent_name).lower())
+                if known_ids and str(target_id).lower() not in known_ids:
                     evaluated_rules.append("stage_b:unknown_target_entity")
                     return GateDecision(
                         decision=GateDecisionType.BLOCK,
@@ -469,8 +492,8 @@ class PolicyGate:
                         is_blocked=True,
                     )
 
-            if target_id and hasattr(world_state, "state_metrics"):
-                metrics = getattr(world_state, "state_metrics", {})
+            metrics = getattr(world_state, "state_metrics", None) or getattr(world_state, "environment_metrics", None)
+            if target_id and metrics:
                 if metrics.get(f"{target_id}_status") in ("closed", "resolved") and "resolve" in action_name:
                     return GateDecision(
                         decision=GateDecisionType.BLOCK,

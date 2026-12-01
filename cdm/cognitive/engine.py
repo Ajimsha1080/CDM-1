@@ -5,6 +5,7 @@ Central Decision Core, and Metacognition with strict tenant isolation and no fak
 
 from typing import Dict, List, Optional, Any, Tuple
 import os
+import re
 import time
 import math
 import uuid
@@ -12,6 +13,7 @@ import logging
 import threading
 
 from cdm.cognitive.state import (
+    ReasoningStep,
     SharedCognitiveState,
     PerceptionResult,
     ContextFrame,
@@ -21,7 +23,7 @@ from cdm.cognitive.state import (
     Plan,
     CognitiveEngineResult,
 )
-from cdm.execution.dispatcher import SENSITIVE_ACTIONS
+from cdm.execution.dispatcher import canonical_action, is_sensitive_action
 from cdm.perception.perception_engine import PerceptionEngine
 from cdm.context.context_engine import ContextEngine
 from cdm.memory.storage import SQLiteMemoryStorage
@@ -37,8 +39,22 @@ from cdm.learning.feedback import FeedbackCollector
 from cdm.inference.pipeline import CognitiveDecisionModel, DecisionResult
 from cdm.causal.causal_engine import CausalEngine
 from cdm.synthesis.answer_synthesizer import AnswerSynthesizer, ExternalInformationRetriever
+from cdm.synthesis.document_retriever import DocumentKnowledgeRetriever
+from cdm.cognitive.llm_layer import LLMCognition, MIN_PRIMARY_CONFIDENCE, get_decision_mode
+from cdm.security.prompt_injection import find_injection_signals
 
 logger = logging.getLogger("cdm.cognitive.engine")
+
+
+_VIOLATION_SUBJECT_RE = re.compile(r"^(?:Policy Violation|User Constraint Violation): (.+?) is (?:forbidden|restricted) by ")
+
+
+def _violation_applies_to(violation: str, action: Any) -> bool:
+    """True if the violated constraint is about this action (not merely some other candidate)."""
+    m = _VIOLATION_SUBJECT_RE.match(violation)
+    if m:
+        return m.group(1).lower() == str(action).lower()
+    return re.search(rf"(?<![\w-]){re.escape(str(action))}(?![\w-])", violation, re.IGNORECASE) is not None
 
 
 class CognitiveEngine:
@@ -81,6 +97,8 @@ class CognitiveEngine:
 
         # 4. Global fallback world model for backward compatibility
         self.world_model = WorldModel()
+        audit_dir = os.path.join(os.environ.get("CDM_DATA_DIR", "experiments"), "agent_runs")
+        self.world_model.train_from_audit_trail(audit_dir)
         self.working_memory = WorkingMemory()
 
         # 5. Reasoning Engine
@@ -117,7 +135,18 @@ class CognitiveEngine:
 
         # 10. Cognitive Answer Synthesis Layer
         self.external_retriever = ExternalInformationRetriever()
-        self.answer_synthesizer = AnswerSynthesizer(retriever=self.external_retriever)
+        # Opt-in: ModernBERT similarities separate relevant from irrelevant passages only narrowly
+        semantic_docs = os.environ.get("CDM_SEMANTIC_DOC_SEARCH", "").strip().lower() in ("1", "true", "yes")
+        self.answer_synthesizer = AnswerSynthesizer(
+            retriever=self.external_retriever,
+            doc_retriever=DocumentKnowledgeRetriever(
+                embedder=self.memory_embedder if semantic_docs and self.memory_embedder.use_neural else None
+            ),
+        )
+
+        # 11. Optional LLM perception and phrasing (None unless explicitly enabled)
+        self.llm_cognition: Optional[LLMCognition] = LLMCognition.from_env()
+        self.llm_decision_mode = get_decision_mode()
 
     def get_health_status(self) -> Dict[str, Any]:
         """Returns runtime health and model loading status."""
@@ -241,6 +270,14 @@ class CognitiveEngine:
         """Public accessor for tenant-and-session scoped WorkingMemory."""
         return self._get_or_create_working_memory(tenant_id=tenant_id, session_id=session_id)
 
+    def clear_session(self, tenant_id: str, session_id: str) -> None:
+        """Erases all in-memory state held for a session."""
+        with self._get_session_lock(tenant_id=tenant_id, session_id=session_id):
+            self.context_engine.clear_session(session_id=session_id, tenant_id=tenant_id)
+            with self._state_lock:
+                self._tenant_world_models.pop((tenant_id, session_id), None)
+                self._tenant_working_memories.pop((tenant_id, session_id), None)
+
     def _get_session_lock(self, tenant_id: str, session_id: str) -> threading.Lock:
         """Retrieves or creates a dedicated synchronization lock for a specific (tenant_id, session_id)."""
         with self._state_lock:
@@ -254,7 +291,11 @@ class CognitiveEngine:
         with self._state_lock:
             key = (tenant_id, session_id)
             if key not in self._tenant_world_models:
-                self._tenant_world_models[key] = WorldModel(tenant_id=tenant_id, session_id=session_id)
+                self._tenant_world_models[key] = WorldModel(
+                    tenant_id=tenant_id,
+                    session_id=session_id,
+                    transition_predictor=self.world_model.transition_predictor,
+                )
             return self._tenant_world_models[key]
 
     def _get_or_create_working_memory(self, tenant_id: str, session_id: str) -> WorkingMemory:
@@ -310,6 +351,12 @@ class CognitiveEngine:
                 text=text,
                 structured_features=struct_feats,
             )
+            # Text that appears to address the LLM is never shown to it
+            injection_signals = (
+                find_injection_signals(text) if self.llm_cognition is not None and task != "agent_control_step" else []
+            )
+            if self.llm_cognition is not None and task != "agent_control_step" and not injection_signals:
+                perception.extracted_entities.extend(self.llm_cognition.extract_entities(text, tenant_id))
             perc_duration = (time.perf_counter() - t_perc_start) * 1000.0
             cognitive_trace.append({
                 "stage_name": "Perception",
@@ -355,6 +402,10 @@ class CognitiveEngine:
                 world_model.register_constraint(f"UserConstraint: {c}")
 
             world_state: WorldState = world_model.get_state()
+
+            # New explicit goals replace the session's previous ones
+            if goals and [g.description for g in working_memory.active_goals] != list(goals):
+                working_memory.state.active_goals = []
 
             if not working_memory.active_goals:
                 if goals:
@@ -456,7 +507,7 @@ class CognitiveEngine:
             effective_prohibitions = list(prohibitions)
             for v in reasoning_trace.violated_constraints:
                 for cand in candidate_list:
-                    if cand.lower() in v.lower() and cand not in effective_prohibitions:
+                    if _violation_applies_to(v, cand) and cand not in effective_prohibitions:
                         effective_prohibitions.append(cand)
 
             if self.decision_core is None:
@@ -533,6 +584,11 @@ class CognitiveEngine:
                 has_numerical_error = True
             else:
                 risk = float(raw_risk)
+                # The overall risk is not specific to the chosen action: use its own estimate when that is higher.
+                action_risks = getattr(cdm_result, "data", {}).get("candidate_risks") if hasattr(cdm_result, "data") else None
+                action_risk = (action_risks or {}).get(cdm_result.decision) if isinstance(action_risks, dict) else None
+                if task != "agent_control_step" and isinstance(action_risk, float) and math.isfinite(action_risk):
+                    risk = max(risk, action_risk)
 
             priority = cdm_result.priority or "MEDIUM"
             operational_score = cdm_result.score
@@ -591,8 +647,42 @@ class CognitiveEngine:
             # Stage 5: Planning Engine & Safety Verifier
             t_plan_start = time.perf_counter()
 
+            # 0. Optional LLM reasoning. It can only choose a permitted candidate; every check below still applies.
+            llm_advice = None
+            if (
+                self.llm_cognition is not None
+                and self.llm_decision_mode != "off"
+                and task != "agent_control_step"
+                and not injection_signals
+            ):
+                llm_advice = self.llm_cognition.advise(
+                    text=text,
+                    features=struct_feats,
+                    candidates=candidate_list,
+                    prohibited=effective_prohibitions,
+                    rules=[str(r.get("condition_description", "")) for r in semantic_rules] + user_constraints,
+                    memories=[str(c.get("context_text", ""))[:300] for c in episodic_cases],
+                    tenant_id=tenant_id,
+                )
+            if llm_advice:
+                for reason in llm_advice["reasons"]:
+                    reasoning_trace.steps.append(
+                        ReasoningStep(
+                            step_index=len(reasoning_trace.steps) + 1,
+                            rule_or_premise="LLM hypothesis (unverified)",
+                            inputs=["request_text"],
+                            conclusion=reason,
+                            confidence=0.5,
+                            is_hard_constraint=False,
+                        )
+                    )
+            model_failed = not getattr(cdm_result, "used_neural_inference", False) and cdm_result.abstain
+            llm_primary = bool(llm_advice) and self.llm_decision_mode == "primary" and not model_failed
+            if llm_primary:
+                confidence = calibrated_conf = float(llm_advice["confidence"])
+
             # 1. Separate Proposed Decision from Execution Authorization
-            proposed_candidate = cdm_result.decision
+            proposed_candidate = llm_advice["decision"] if llm_primary else cdm_result.decision
             if proposed_candidate in (None, "abstain", "ABSTAIN"):
                 if candidate_ranking:
                     proposed_candidate = candidate_ranking[0][0]
@@ -608,8 +698,8 @@ class CognitiveEngine:
             if proposed_decision in effective_prohibitions:
                 policy_violated_rules.append(f"ProhibitedAction: {proposed_decision}")
             for v in reasoning_trace.violated_constraints:
-                # Violation applies if it references the proposed decision, or is a global/user constraint
-                if str(proposed_decision) in v or "prohibitedaction" in v.lower() or "user constraint" in v.lower() or "general" in v.lower():
+                # A violation about a different candidate does not make this one non-compliant
+                if v.startswith("Conflicting Constraints:") or _violation_applies_to(v, proposed_decision):
                     if v not in policy_violated_rules:
                         policy_violated_rules.append(v)
 
@@ -645,7 +735,22 @@ class CognitiveEngine:
                     f"Metacognitive Abstention: Discovered contradictions ({len(reasoning_trace.contradictions_found)}) "
                     f"with marginal confidence ({calibrated_conf:.3f} < 0.75)."
                 )
-            elif cdm_result.abstain:
+            elif injection_signals and self.llm_decision_mode in ("consensus", "primary"):
+                abstain = True
+                abstention_status = "suspected_injection"
+                abstention_reason = f"Suspected prompt injection ({', '.join(injection_signals)}); human review required."
+            elif llm_primary and confidence < MIN_PRIMARY_CONFIDENCE:
+                abstain = True
+                abstention_status = "uncertainty"
+                abstention_reason = f"Uncertain: LLM confidence {confidence:.2f} is below {MIN_PRIMARY_CONFIDENCE:.2f}."
+            elif llm_advice and self.llm_decision_mode == "consensus" and llm_advice["decision"] != proposed_decision:
+                abstain = True
+                abstention_status = "uncertainty"
+                abstention_reason = (
+                    f"Uncertain: decision model proposed '{proposed_decision}' but LLM reasoning proposed "
+                    f"'{llm_advice['decision']}'."
+                )
+            elif cdm_result.abstain and not llm_primary:
                 abstain = True
                 raw_reason = cdm_result.abstention_reason or "Decision core returned abstention"
                 if "prohibit" in raw_reason.lower() or "policy" in raw_reason.lower():
@@ -666,17 +771,18 @@ class CognitiveEngine:
                 )
 
             # 4. Human Approval Determination (Never invent a human supervisor)
-            is_sensitive = proposed_decision in SENSITIVE_ACTIONS
+            is_sensitive = is_sensitive_action(proposed_decision)
+            sensitive_name = canonical_action(proposed_decision)
             is_high_risk = (risk > 0.40)
             requires_approval = bool((is_sensitive or is_high_risk) and not abstain)
 
             approver_role = None
             if is_sensitive:
-                if proposed_decision in {"issue_refund", "refund_customer", "refund_transaction"}:
+                if sensitive_name in {"issue_refund", "refund_customer", "refund_transaction"}:
                     approver_role = "compliance_officer"
-                elif proposed_decision in {"administer_meds", "order_labs"}:
+                elif sensitive_name in {"administer_meds", "order_labs"}:
                     approver_role = "lead_physician"
-                elif proposed_decision in {
+                elif sensitive_name in {
                     "isolate_cluster", "terminate_service", "delete_database", "modify_access_policy", "shell_exec"
                 }:
                     approver_role = "security_admin"
@@ -737,6 +843,9 @@ class CognitiveEngine:
                     tenant_id=tenant_id,
                     task=task,
                     selected_decision=plan_decision,
+                    proposed_steps=[
+                        s for s in (llm_advice["next_steps"] if llm_advice else []) if not is_sensitive_action(s)
+                    ],
                     candidate_ranking=candidate_ranking,
                     abstain=abstain,
                     abstention_reason=abstention_reason,
@@ -764,7 +873,7 @@ class CognitiveEngine:
 
                 for step in generated_plan.steps:
                     step.execution_eligibility = execution_authorized and (step.action_name not in effective_prohibitions)
-                    step.approval_required = (step.action_name in SENSITIVE_ACTIONS) or (step.risk_estimate > 0.40)
+                    step.approval_required = is_sensitive_action(step.action_name) or (step.risk_estimate > 0.40)
                     if step.approval_required:
                         step.required_approver_role = approver_role or "compliance_officer"
                     step.constraints = list(world_state.active_constraints)
@@ -896,6 +1005,8 @@ class CognitiveEngine:
                     else "heuristic_fallback"
                 )
             )
+            if llm_primary:
+                conf_origin = "llm_self_reported"
             r_origin = (
                 "neural_risk_head_prediction"
                 if getattr(cdm_result, "used_neural_inference", False)
@@ -951,6 +1062,21 @@ class CognitiveEngine:
                     error_msg=str(synth_err),
                 )
 
+            # Only ordinary answers are rephrased: abstentions, rejections and approvals keep their exact wording
+            if (
+                self.llm_cognition is not None
+                and task != "agent_control_step"
+                and not injection_signals
+                and execution_status not in ("abstained", "rejected", "needs_approval")
+            ):
+                evidence = [str(p.get("content", "")) for p in (synth_output.retrieved_passages or [])]
+                phrased = self.llm_cognition.phrase_answer(
+                    question=text, draft=synth_output.answer, evidence=evidence,
+                    decision=proposed_decision, status=execution_status, tenant_id=tenant_id,
+                )
+                if phrased:
+                    synth_output.answer = phrased
+
             synth_duration = (time.perf_counter() - t_synth_start) * 1000.0
             cognitive_trace.append({
                 "stage_name": "Cognitive Answer Synthesis",
@@ -981,7 +1107,7 @@ class CognitiveEngine:
                 calibrated_confidence=round(calibrated_conf, 4),
                 uncertainty=round(1.0 - calibrated_conf, 4),
                 assessed_risk=round(risk, 4),
-                is_calibrated=getattr(cdm_result, "calibrated", False),
+                is_calibrated=getattr(cdm_result, "calibrated", False) and not llm_primary,
                 confidence_origin=conf_origin,
                 risk_origin=r_origin,
                 priority=priority,
@@ -1020,6 +1146,9 @@ class CognitiveEngine:
                     "model_id": getattr(cdm_result, "model_id", "CDM-1-General"),
                     "model_version": getattr(cdm_result, "model_version", "1.0.0"),
                     "provenance": getattr(cdm_result, "provenance", {}),
+                    "llm_decision_mode": self.llm_decision_mode if self.llm_cognition is not None else "off",
+                    "llm_advice": llm_advice,
+                    "injection_signals": injection_signals,
                 },
                 answer=synth_output.answer,
                 answer_type=synth_output.answer_type,

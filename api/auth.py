@@ -151,6 +151,7 @@ class PersistentApiKeyManager:
                     "tenant_id": tenant_id,
                     "tier": tier,
                     "role": role or "agent",
+                    "key_id": db_hash[:12],
                     "rate_limit_rpm": rpm,
                 }
             finally:

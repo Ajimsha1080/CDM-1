@@ -71,6 +71,9 @@ def reload_runtime_secrets():
     _ACTIVE_SECRET, _ACTIVE_KEY_ID, _KEY_STORE = _load_runtime_secrets()
 
 
+FALLBACK_ARTIFACT_HASH = "fallback_deterministic_rule_scorer"
+
+
 class PredictionProvenance:
     """Manages generation and cryptographic verification of prediction provenance."""
 
@@ -102,6 +105,7 @@ class PredictionProvenance:
         prediction_output: Optional[Any] = None,
         estimated_risk: Optional[float] = None,
         key_id: Optional[str] = None,
+        prediction_source: str = "trained_model_prediction",
     ) -> Dict[str, Any]:
         """Creates an authenticated provenance record signed by the trusted inference runtime,
         cryptographically bound to key ID, model ID, model version, loaded artifact hash, execution ID,
@@ -132,7 +136,7 @@ class PredictionProvenance:
             "prediction_digest": pred_digest,
             "timestamp": timestamp,
             "estimated_risk": estimated_risk,
-            "prediction_source": "trained_model_prediction",
+            "prediction_source": prediction_source,
             "provenance_signature": signature,
         }
 
@@ -231,7 +235,9 @@ class PredictionProvenance:
                     "reason": "Prediction output digest mismatch: outputs have been modified after inference.",
                 }
 
-        return True, "trained_model_prediction", {
+        # Classified from the signed artifact hash, not the unsigned label, so it cannot be relabelled.
+        source = "rule_based_fallback" if artifact_hash == FALLBACK_ARTIFACT_HASH else "trained_model_prediction"
+        return True, source, {
             "key_id": record_kid,
             "model_id": model_id,
             "model_version": model_version,

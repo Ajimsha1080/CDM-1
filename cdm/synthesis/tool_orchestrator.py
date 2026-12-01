@@ -5,6 +5,7 @@ Strictly blocks prohibited actions and unauthorized execution attempts.
 """
 
 from typing import Dict, List, Optional, Any
+import json
 import time
 import logging
 from pydantic import BaseModel, Field
@@ -217,8 +218,8 @@ class WebRetrievalTool(BaseTool):
         if not hostname:
             raise ValueError("SSRF Protection: Missing or invalid hostname in URL.")
 
-        # Check whitelist if configured
-        if self.allowed_domains and hostname.lower() not in self.allowed_domains:
+        # Empty allowlist means deny all
+        if hostname.lower() not in self.allowed_domains:
             raise ValueError(f"SSRF Protection: Domain '{hostname}' is not in the allowed domain whitelist.")
 
         # Resolve IP and check for private / loopback / metadata ranges
@@ -248,16 +249,14 @@ class WebRetrievalTool(BaseTool):
 
         if query_url:
             safe_url = self._validate_ssrf(query_url)
-            import urllib.request
-            req = urllib.request.Request(safe_url, headers={"User-Agent": "CDM-1-Verified-Fetcher/1.0"})
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = resp.read().decode("utf-8", errors="replace")[:4000]
-                return {"content": data, "url": safe_url, "status": resp.status}
+            # HttpCallTool pins the validated IP and re-validates every redirect hop.
+            from cdm.execution.tools.http_tool import HttpCallTool
+            fetcher = HttpCallTool(allowed_domains=set(self.allowed_domains), timeout_seconds=self.timeout)
+            res = fetcher._run(
+                {"url": safe_url, "headers": {"User-Agent": "CDM-1-Verified-Fetcher/1.0"}}, tenant_id
+            )
+            content = res["response"] if isinstance(res["response"], str) else json.dumps(res["response"])
+            return {"content": content[:4000], "url": res["url"], "status": res["status_code"]}
 
-        return {
-            "query": query_text,
-            "matches": [
-                {"snippet": f"External verified match for: {query_text}", "source": "verified_web_index"}
-            ],
-        }
+        raise NotImplementedError("No web search backend is configured; supply an explicit 'url' to fetch.")
 

@@ -175,6 +175,24 @@ class PlanningEngine:
                     norm_score = max(0.0, min(1.0, cand_scores[action]))
                     pred_risk = round(1.0 - norm_score, 4)
 
+        signed_output = predicted_outcome.get("prediction_output") if isinstance(predicted_outcome, dict) else None
+        if is_valid and isinstance(signed_output, dict) and signed_output.get("risk") is not None:
+            # The signature covers prediction_output, so its risk is authoritative over any unsigned sibling field.
+            if pred_risk is not None and abs(float(pred_risk) - float(signed_output["risk"])) > 1e-6:
+                is_valid = False
+                diag = {"reason": "Risk does not match the signed prediction output."}
+            else:
+                pred_risk = float(signed_output["risk"])
+
+        if is_valid and classification_source == "rule_based_fallback" and pred_risk is not None:
+            return (
+                round(float(pred_risk) * 0.7 + state_unc * 0.3, 4),
+                "deterministic_heuristic",
+                None,
+                None,
+                {"prediction_source": "deterministic_heuristic", "authenticated": True, "execution_id": diag.get("execution_id")},
+            )
+
         if is_valid and classification_source == "trained_model_prediction":
             model_id = diag.get("model_id", "CDM-1-General")
             model_version = diag.get("model_version", "1.0.0")
@@ -399,6 +417,7 @@ class PlanningEngine:
         candidate_ranking: Optional[List[Tuple[str, float]]] = None,
         abstain: bool = False,
         abstention_reason: Optional[str] = None,
+        proposed_steps: Optional[List[str]] = None,
     ) -> Plan:
         """Constructs and evaluates a proposed multi-step plan to achieve the target goal while adhering to constraints.
         Executes sequential forward world-state simulation: S_{t+1} = T(S_t, A_t), passing resulting state
@@ -480,6 +499,17 @@ class PlanningEngine:
                         planned_action_sequence.append("complete_task")
                 else:
                     planned_action_sequence = [ranked_actions[0]]
+
+        # Externally suggested follow-up steps: kept only if permitted and consistent; preconditions are checked below
+        if planned_action_sequence and is_executable:
+            for act in proposed_steps or []:
+                if len(planned_action_sequence) >= 3:
+                    break
+                if act not in valid_actions or act in planned_action_sequence:
+                    continue
+                if any(frozenset([act, p]) in CONTRADICTORY_ACTION_PAIRS for p in planned_action_sequence):
+                    continue
+                planned_action_sequence.append(act)
 
         # Check for contradictory actions within planned sequence
         for i in range(len(planned_action_sequence)):

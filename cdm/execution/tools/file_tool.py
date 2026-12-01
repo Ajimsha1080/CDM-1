@@ -3,8 +3,10 @@ Guarantees sandbox path jail enforcement, preventing path traversal attacks.
 """
 
 from typing import Dict, Any, Optional, List
+import hashlib
 import os
 import re
+from pathlib import Path
 from cdm.execution.tools.base import BaseTool
 
 
@@ -19,11 +21,25 @@ def get_default_sandbox_root() -> str:
 
 def sanitize_tenant_id(tenant_id: str) -> str:
     """Sanitizes a tenant_id into a safe single directory name."""
-    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", (tenant_id or "").strip())
-    cleaned = cleaned.strip("._")
-    if not cleaned or cleaned in (".", ".."):
+    raw = (tenant_id or "").strip()
+    if not raw:
         return "default_tenant"
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", raw).strip("._")
+    # Distinct tenants must never share a directory: disambiguate whenever sanitizing lost information
+    # (or the filesystem would, by folding case).
+    lossy = cleaned != raw or (os.name == "nt" and cleaned != cleaned.lower())
+    if lossy:
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+        return f"{cleaned or 'tenant'}-{digest}"
     return cleaned
+
+
+def reject_git_metadata_path(path: str) -> None:
+    """Blocks writes into .git: planted hooks, filters or config would execute on the host via the git tools."""
+    for part in str(path).replace("\\", "/").split("/"):
+        base = part.split(":")[0].rstrip(" .").lower()
+        if base in (".git", "git~1"):
+            raise PermissionError(f"Access denied: writing to git metadata path '{path}' is prohibited.")
 
 
 def get_tenant_sandbox_dir(sandbox_root: str, tenant_id: str) -> str:
@@ -44,8 +60,15 @@ def validate_sandbox_root(
     app_dir: Optional[str] = None,
     forbidden_files: Optional[List[str]] = None,
 ) -> None:
-    """Refuses to start if sandbox_root overlaps the app directory or key/database files."""
+    """Refuses to start if sandbox_root is root ('/'), a direct child of root, or overlaps app/key/DB files."""
+    if not sandbox_root or str(sandbox_root).strip() == "/":
+        raise RuntimeError("CRITICAL SECURITY FAILURE: CDM_SANDBOX_ROOT cannot be '/'.")
     sandbox_canon = os.path.realpath(sandbox_root)
+    p = Path(sandbox_canon)
+    if p == p.parent or p.parent == p.parent.parent:
+        raise RuntimeError(
+            f"CRITICAL SECURITY FAILURE: CDM_SANDBOX_ROOT '{sandbox_canon}' cannot be root or a direct child of root."
+        )
     if app_dir:
         app_canon = os.path.realpath(app_dir)
         if sandbox_canon == app_canon or app_canon.startswith(sandbox_canon + os.sep):
@@ -151,6 +174,7 @@ class FileWriteTool(BaseTool):
         content = args.get("content", "")
         if not path:
             raise ValueError("Parameter 'path' is required.")
+        reject_git_metadata_path(path)
         target = _resolve_sandbox_path(path, self.sandbox_root, tenant_id=tenant_id if self.isolate_tenants else None)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "w", encoding="utf-8") as f:
@@ -182,6 +206,7 @@ class FileEditTool(BaseTool):
         new_str = args.get("replace")
         if not path or old_str is None or new_str is None:
             raise ValueError("Parameters 'path', 'find', and 'replace' are required.")
+        reject_git_metadata_path(path)
         target = _resolve_sandbox_path(path, self.sandbox_root, tenant_id=tenant_id if self.isolate_tenants else None)
         if not os.path.isfile(target):
             raise FileNotFoundError(f"File not found: {path}")

@@ -33,6 +33,17 @@ SENSITIVE_ACTIONS = {
     "shell_exec",
 }
 
+
+def canonical_action(action: Any) -> str:
+    """Action identity without the dataset's 'act_' prefix, so 'act_issue_refund' is 'issue_refund'."""
+    name = str(action or "").strip().lower()
+    return name[4:] if name.startswith("act_") else name
+
+
+def is_sensitive_action(action: Any) -> bool:
+    return canonical_action(action) in SENSITIVE_ACTIONS
+
+
 AUTHORIZED_ROLES = {"security_admin", "compliance_officer", "authorized_manager", "lead_physician"}
 
 
@@ -123,7 +134,7 @@ class PlanDispatcher:
         from cdm.security.approval import verify_action_approval
         token = authorization_token or plan.authorization_token
         for step in plan.steps:
-            if step.action_name in self.sensitive_actions:
+            if step.action_name in self.sensitive_actions or canonical_action(step.action_name) in self.sensitive_actions:
                 token_valid = False
                 token_err = None
                 if token:

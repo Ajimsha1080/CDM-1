@@ -193,6 +193,15 @@ class OutcomeVerifier:
                     failure_reason=f"File not found: {spec.target}",
                     provenance=prov,
                 )
+            if spec.expected_value is None:
+                return VerificationResult(
+                    verified=False,
+                    check_type=check,
+                    status=VerificationStatus.INCONCLUSIVE,
+                    details={"target": spec.target},
+                    failure_reason="file_contains requires an explicit expected_value.",
+                    provenance=prov,
+                )
             try:
                 with open(full_path, "r", encoding="utf-8", errors="replace") as f:
                     content = f.read()
@@ -241,7 +250,7 @@ class OutcomeVerifier:
         elif check == "state_equals":
             metrics = world_state_metrics or {}
             val = metrics.get(spec.target)
-            matches = (val == spec.expected_value)
+            matches = spec.target in metrics and (val == spec.expected_value)
             return VerificationResult(
                 verified=matches,
                 check_type=check,
@@ -255,7 +264,7 @@ class OutcomeVerifier:
         elif check == "json_field_equals":
             if isinstance(execution_output, dict):
                 val = execution_output.get(spec.target)
-                matches = (val == spec.expected_value)
+                matches = spec.target in execution_output and (val == spec.expected_value)
                 return VerificationResult(
                     verified=matches,
                     check_type=check,

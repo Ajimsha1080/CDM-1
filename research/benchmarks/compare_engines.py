@@ -22,6 +22,7 @@ from sklearn.metrics import accuracy_score, f1_score
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 from cdm.data.curated_corpus import load_dataset_from_disk
+from cdm.data.dataset_loader import _normalize_template_key
 from cdm.data.preprocessor import DecisionPreprocessor
 from cdm.inference.engines import CDMNeuralEngine, RuleFallbackEngine
 
@@ -99,12 +100,26 @@ def run_comparison(
 ) -> Dict[str, Any]:
     train_examples = load_dataset_from_disk(train_path)
     test_examples = load_dataset_from_disk(test_path)
+    seen_templates = set()
+    distinct_test_examples = []
+    for ex in test_examples:
+        key = _normalize_template_key(ex.input_text or ex.example_id)
+        if key not in seen_templates:
+            seen_templates.add(key)
+            distinct_test_examples.append(ex)
+
     preprocessor = DecisionPreprocessor()
 
     X_train, y_train = _extract_features_and_labels(train_examples, preprocessor)
     X_test, y_test = _extract_features_and_labels(test_examples, preprocessor)
+    X_dist, y_dist = _extract_features_and_labels(distinct_test_examples, preprocessor)
 
-    results: Dict[str, Any] = {"sample_size": int(len(y_test)), "engines": {}}
+    results: Dict[str, Any] = {
+        "sample_size": int(len(y_test)),
+        "distinct_sample_size": int(len(y_dist)),
+        "engines": {},
+        "distinct_engines": {},
+    }
 
     # 1. Logistic Regression baseline
     lr = LogisticRegression(max_iter=500, random_state=42)
@@ -112,6 +127,10 @@ def run_comparison(
     lr_probs = lr.predict_proba(X_test)[:, 1]
     lr_preds = (lr_probs >= 0.5).astype(np.int64)
     results["engines"]["logistic_regression"] = evaluate_predictions(y_test, lr_preds, lr_probs)
+    lr_d_probs = lr.predict_proba(X_dist)[:, 1]
+    results["distinct_engines"]["logistic_regression"] = evaluate_predictions(
+        y_dist, (lr_d_probs >= 0.5).astype(np.int64), lr_d_probs
+    )
 
     # 2. Gradient Boosting baseline
     gb = GradientBoostingClassifier(random_state=42)
@@ -119,6 +138,10 @@ def run_comparison(
     gb_probs = gb.predict_proba(X_test)[:, 1]
     gb_preds = (gb_probs >= 0.5).astype(np.int64)
     results["engines"]["gradient_boosting"] = evaluate_predictions(y_test, gb_preds, gb_probs)
+    gb_d_probs = gb.predict_proba(X_dist)[:, 1]
+    results["distinct_engines"]["gradient_boosting"] = evaluate_predictions(
+        y_dist, (gb_d_probs >= 0.5).astype(np.int64), gb_d_probs
+    )
 
     # 3. RuleFallbackEngine
     rule_engine = RuleFallbackEngine()
@@ -131,6 +154,16 @@ def run_comparison(
         rf_probs.append(prob if pred == 1 else 1.0 - prob)
     results["engines"]["rule_fallback"] = evaluate_predictions(
         y_test, np.asarray(rf_preds), np.asarray(rf_probs)
+    )
+    rf_d_preds, rf_d_probs = [], []
+    for ex in distinct_test_examples:
+        res = rule_engine.decide(text=ex.input_text, structured_features=ex.structured_features, task="binary")
+        pred = 1 if str(res.decision).upper() in ("YES", "1", "TRUE", "APPROVE") else 0
+        prob = float(res.confidence) if res.confidence is not None else 0.5
+        rf_d_preds.append(pred)
+        rf_d_probs.append(prob if pred == 1 else 1.0 - prob)
+    results["distinct_engines"]["rule_fallback"] = evaluate_predictions(
+        y_dist, np.asarray(rf_d_preds), np.asarray(rf_d_probs)
     )
 
     # 4. CDMNeuralEngine (only if real weights are loaded; never fake neural scores)
@@ -146,12 +179,24 @@ def run_comparison(
         results["engines"]["cdm_neural"] = evaluate_predictions(
             y_test, np.asarray(nn_preds), np.asarray(nn_probs)
         )
+        nn_d_preds, nn_d_probs = [], []
+        for ex in distinct_test_examples:
+            res = neural_engine.decide(text=ex.input_text, structured_features=ex.structured_features, task="binary")
+            pred = 1 if str(res.decision).upper() in ("YES", "1", "TRUE", "APPROVE") else 0
+            prob = float(res.confidence) if res.confidence is not None else 0.5
+            nn_d_preds.append(pred)
+            nn_d_probs.append(prob if pred == 1 else 1.0 - prob)
+        results["distinct_engines"]["cdm_neural"] = evaluate_predictions(
+            y_dist, np.asarray(nn_d_preds), np.asarray(nn_d_probs)
+        )
     except Exception as exc:
-        results["engines"]["cdm_neural"] = {
+        err_entry = {
             "status": "unavailable",
             "reason": str(exc),
             "n": 0,
         }
+        results["engines"]["cdm_neural"] = err_entry
+        results["distinct_engines"]["cdm_neural"] = dict(err_entry)
 
     # Honest comparison summary
     nn = results["engines"]["cdm_neural"]
@@ -194,16 +239,18 @@ def main() -> None:
         model_path=args.model_path,
         output_path=args.output,
     )
-    print(f"\n=== Engine Comparison (Held-out n={report['sample_size']}) ===")
-    for name, metrics in report["engines"].items():
-        if "accuracy" in metrics:
-            print(
-                f"  {name:20s} | n={metrics['n']} | acc={metrics['accuracy']:.4f} "
-                f"95%CI={metrics['accuracy_95ci']} | macro_f1={metrics['macro_f1']:.4f} "
-                f"95%CI={metrics['macro_f1_95ci']} | ECE={metrics['ece']:.4f}"
-            )
-        else:
-            print(f"  {name:20s} | UNAVAILABLE: {metrics.get('reason')}")
+    print(f"\n=== Engine Comparison (Held-out n={report['sample_size']}, Distinct cases n={report['distinct_sample_size']}) ===")
+    for label, section in (("All Test Rows", report["engines"]), ("Distinct Templates", report["distinct_engines"])):
+        print(f"\n[{label}]")
+        for name, metrics in section.items():
+            if "accuracy" in metrics:
+                print(
+                    f"  {name:20s} | n={metrics['n']} | acc={metrics['accuracy']:.4f} "
+                    f"95%CI={metrics['accuracy_95ci']} | macro_f1={metrics['macro_f1']:.4f} "
+                    f"95%CI={metrics['macro_f1_95ci']} | ECE={metrics['ece']:.4f}"
+                )
+            else:
+                print(f"  {name:20s} | SKIPPED (backbone/weights unavailable): {metrics.get('reason')}")
     print(f"\nSummary: {report['honest_summary']}")
 
 

@@ -40,13 +40,11 @@ class PersistentVectorStore:
             self.load_from_disk(storage_path)
 
     def _embed_text(self, text: str) -> Tuple[List[float], str]:
-        """Use mean-pooled ModernBERT embedder when loaded; fall back to labelled MD5 hash projection."""
+        """Use full mean-pooled ModernBERT embedder when loaded; fall back to labelled MD5 hash projection."""
         if self.embedder is not None and getattr(self.embedder, "use_neural", False):
             vec, mode = self.embedder.embed_with_metadata(text)
             if mode == "transformer":
-                if len(vec) < self.dimension:
-                    vec = vec + [0.0] * (self.dimension - len(vec))
-                return vec[: self.dimension], "transformer_mean_pool"
+                return vec, "transformer_mean_pool"
         return self._text_to_vector(text), "hash_fallback"
 
     def _text_to_vector(self, text: str) -> List[float]:
@@ -84,7 +82,11 @@ class PersistentVectorStore:
         custom_vector: Optional[List[float]] = None,
     ) -> str:
         """Indexes a document chunk with dense vector embedding and tenant isolation."""
-        record_id = f"{doc_id}_v{len(self.records) + 1}"
+        # Not len()-based: after a deletion that would reuse, and overwrite, another document's record ID.
+        n = len(self.records) + 1
+        while f"{doc_id}_v{n}" in self.records:
+            n += 1
+        record_id = f"{doc_id}_v{n}"
         if custom_vector is not None:
             vec = custom_vector
             emb_mode = "custom"
@@ -124,6 +126,9 @@ class PersistentVectorStore:
             if tenant_id and getattr(rec, "tenant_id", None):
                 if rec.tenant_id != tenant_id and rec.tenant_id != "default_tenant":
                     continue
+            # Vectors from different embedders are not comparable
+            if len(rec.vector) != len(q_vec):
+                continue
             # Dot product of normalized vectors = cosine similarity
             sim = sum(q * r for q, r in zip(q_vec, rec.vector))
             if sim >= min_similarity:

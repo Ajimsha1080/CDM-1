@@ -112,6 +112,14 @@ class DecisionRequest(BaseModel):
     task: str = Field(default="binary", description="'binary', 'choice', 'score', or 'predict'")
     candidates: Optional[List[str]] = Field(default=None, max_length=32, description="Candidate actions (max 32).")
     prohibited_actions: Optional[List[str]] = Field(default=None, description="Prohibited action constraints.")
+    candidate_descriptions: Optional[Dict[str, str]] = Field(
+        default=None, description="Optional 'name: description' text per candidate ID."
+    )
+
+    @field_validator("candidate_descriptions")
+    @classmethod
+    def validate_candidate_descriptions(cls, v: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]:
+        return _validate_dict_bounds(v, max_entries=32, max_key_len=1024, max_val_len=1024) if v is not None else v
 
     @field_validator("task")
     @classmethod
@@ -166,6 +174,9 @@ class DecisionResponse(BaseModel):
     abstain: bool
     selected_candidate: Optional[str] = None
     candidate_scores: Optional[Dict[str, Optional[float]]] = None
+    candidate_risks: Optional[Dict[str, float]] = None
+    candidate_uncertainty: Optional[float] = None
+    predictive_uncertainty: Optional[float] = None
     predicted_outcome: PredictedOutcomeSchema
     tenant_id: str
     latency_ms: float
@@ -367,9 +378,7 @@ async def lifespan(app: FastAPI):
         forbidden_files=[KEY_DB_PATH, METER_DB_PATH, MEMORY_DB_PATH, AGENT_DB_PATH, prov_key_file],
     )
 
-    is_prod = (os.environ.get("CDM_ENV", "production").lower() in ("production", "prod")) or (
-        os.environ.get("CDM_PRODUCTION_MODE", "").strip().lower() in ("1", "true", "yes")
-    )
+    is_prod = is_production_env()
     model_path = os.environ.get("CDM_MODEL_PATH", "experiments/release/cdm-1-general")
     if not os.path.exists(model_path):
         model_path = "experiments/checkpoints/cdm-1-general"
@@ -401,12 +410,18 @@ async def lifespan(app: FastAPI):
             db_path=MEMORY_DB_PATH,
             production_mode=is_prod,
         )
+        # Uploaded documents live in SQLite; rebuild the in-memory search index from them.
+        for doc_tenant, doc_dict in DOCUMENT_MANAGER.iter_indexable_documents():
+            runtime_cognitive_engine.answer_synthesizer.doc_retriever.index_document(doc_dict, tenant_id=doc_tenant)
         runtime_agent_loop = AgentControlLoop(
             cognitive_engine=runtime_cognitive_engine,
             store=AgentStore(AGENT_DB_PATH),
             sandbox_root=SANDBOX_ROOT,
             isolate_tenants=True,
         )
+        abandoned = runtime_agent_loop.store.fail_abandoned_decisions()
+        if abandoned:
+            logger.error(f"{abandoned} agent run(s) were interrupted while executing an approved action.")
         if getattr(runtime_model, "is_fallback", False):
             logger.warning("CDM-1 Model initialized in deterministic rule-based fallback mode (weights absent).")
         else:
@@ -598,9 +613,7 @@ def readiness_check():
             detail=f"Model runtime not ready: {model_load_error or 'Initializing'}",
         )
 
-    is_prod = (os.environ.get("CDM_ENV", "production").lower() in ("production", "prod")) or (
-        os.environ.get("CDM_PRODUCTION_MODE", "").lower() in ("1", "true")
-    )
+    is_prod = is_production_env()
     if getattr(runtime_model, "is_fallback", False):
         if is_prod:
             raise HTTPException(
@@ -703,6 +716,8 @@ def create_decision(
             task=req.task,
             candidates=req.candidates,
             prohibited_actions=req.prohibited_actions,
+            tenant_id=tenant["tenant_id"],
+            **({"candidate_descriptions": req.candidate_descriptions} if req.candidate_descriptions else {}),
         )
     except Exception as e:
         logger.error(f"Inference execution failure: {e}", exc_info=True)
@@ -739,6 +754,9 @@ def create_decision(
         abstain=data["abstain"],
         selected_candidate=data.get("selected_candidate"),
         candidate_scores=data.get("candidate_scores"),
+        candidate_risks=data.get("candidate_risks"),
+        candidate_uncertainty=data.get("candidate_uncertainty"),
+        predictive_uncertainty=data.get("predictive_uncertainty"),
         predicted_outcome=data["predicted_outcome"],
         tenant_id=tenant["tenant_id"],
         latency_ms=latency,
@@ -982,6 +1000,13 @@ def cognitive_process_stream(
             goals=req.goals,
             constraints=req.constraints,
         )
+        USAGE_METER.record_request(
+            tenant_id=tenant["tenant_id"],
+            endpoint="/v1/cognitive/process/stream",
+            task=req.task,
+            latency_ms=res.latency_ms,
+            status_code=200,
+        )
         for stage in res.cognitive_trace:
             yield f"data: {json.dumps({'event': 'stage_complete', 'stage': stage['stage_name'], 'duration_ms': stage.get('duration_ms', 0), 'status': stage.get('execution_status', 'success')})}\n\n"
 
@@ -1061,11 +1086,19 @@ async def chat_completions(
             tenant_id=tenant["tenant_id"],
             session_id=req.session_id,
         )
-        return runtime_cognitive_engine.process(
+        result = runtime_cognitive_engine.process(
             text=full_text,
             session_id=session_obj.session_id,
             tenant_id=tenant["tenant_id"],
         )
+        USAGE_METER.record_request(
+            tenant_id=tenant["tenant_id"],
+            endpoint="/v1/chat/completions",
+            task="chat",
+            latency_ms=result.latency_ms,
+            status_code=200,
+        )
+        return result
 
     res = await asyncio.to_thread(_run_chat_cog)
     answer_text = res.answer or res.explanation or "Decision processed successfully."
@@ -1135,7 +1168,7 @@ async def chat_completions(
             "total_tokens": prompt_tokens + comp_tokens,
         },
         "cognitive_metadata": {
-            "decision": getattr(res, "selected_action", None),
+            "decision": getattr(res, "decision", None),
             "confidence": getattr(res, "calibrated_confidence", None),
             "risk": getattr(res, "assessed_risk", None),
             "citations": getattr(res, "citations", []),
@@ -1181,11 +1214,24 @@ async def anthropic_messages(
 
     full_text = f"{req.system}\n\n{user_prompt}".strip() if req.system else user_prompt
 
-    res = await asyncio.to_thread(
-        runtime_cognitive_engine.process,
-        text=full_text,
-        tenant_id=tenant["tenant_id"],
-    )
+    def _run_messages_cog():
+        # Stateless API: each call gets its own session so conversations never share state
+        session_obj = SESSION_MANAGER.get_or_create_session(tenant_id=tenant["tenant_id"])
+        result = runtime_cognitive_engine.process(
+            text=full_text,
+            session_id=session_obj.session_id,
+            tenant_id=tenant["tenant_id"],
+        )
+        USAGE_METER.record_request(
+            tenant_id=tenant["tenant_id"],
+            endpoint="/v1/messages",
+            task="messages",
+            latency_ms=result.latency_ms,
+            status_code=200,
+        )
+        return result
+
+    res = await asyncio.to_thread(_run_messages_cog)
     answer_text = res.answer or res.explanation or "Decision processed successfully."
     msg_id = f"msg_{uuid.uuid4().hex[:16]}"
     in_tok = len(user_prompt.split()) * 2
@@ -1352,6 +1398,11 @@ def get_agent_run(
     return AgentRunResponse(**run.model_dump())
 
 
+def _authenticated_operator(declared: str, tenant: Dict[str, Any]) -> str:
+    """Binds the caller-declared operator name to the API key that actually authenticated."""
+    return f"{declared}@key:{tenant.get('key_id', 'unknown')}"
+
+
 class AgentApproveRequest(BaseModel):
     operator_id: str = Field(default="operator_admin", max_length=128, description="Operator user ID")
     approval_token: Optional[str] = Field(None, description="Cryptographically verifiable signed action-bound approval token")
@@ -1406,7 +1457,7 @@ def create_approval_token(
             detail=f"Run '{run_id}' is not suspended waiting for approval (current status: {run.status}).",
         )
     token_str = runtime_agent_loop.generate_approval_token(
-        run_id=run_id, operator_id=operator_id, ttl_seconds=ttl_seconds
+        run_id=run_id, operator_id=_authenticated_operator(operator_id, tenant), ttl_seconds=ttl_seconds
     )
     token_obj = ActionApproval.deserialize(token_str)
     return ApprovalTokenResponse(
@@ -1480,6 +1531,11 @@ def reject_agent_run(
     tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
 ):
     """Human approval gate: rejects suspended action with an operator reason."""
+    if tenant.get("role", "agent") != "approver":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: only keys with 'approver' role may reject pending actions.",
+        )
     if runtime_agent_loop is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1511,6 +1567,59 @@ def reject_agent_run(
         return AgentRunResponse(**updated_run.model_dump())
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+class AgentResumeRequest(BaseModel):
+    operator_id: str = Field(default="operator_admin", max_length=128, description="Operator user ID")
+    additional_steps: Optional[int] = Field(default=None, ge=1, le=50)
+
+
+@app.post("/v1/agent/runs/{run_id}/resume", response_model=AgentRunResponse)
+def resume_agent_run(
+    run_id: str,
+    req: AgentResumeRequest = AgentResumeRequest(),
+    tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
+):
+    """Resumes a paused run, or one suspended for review without a specific pending action."""
+    if tenant.get("role", "agent") != "approver":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: only keys with 'approver' role may resume suspended runs.",
+        )
+    if runtime_agent_loop is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Agent control loop runtime not initialized.",
+        )
+    run = runtime_agent_loop.store.load_run(run_id)
+    if not run:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Agent run '{run_id}' not found.")
+    if run.tenant_id != tenant["tenant_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: cannot operate on another tenant's agent run.",
+        )
+    if run.pending_action:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Run has a pending action: approve or reject it instead.",
+        )
+    try:
+        updated = runtime_agent_loop.resume_run(
+            run_id,
+            additional_steps=req.additional_steps,
+            acknowledged_by=_authenticated_operator(req.operator_id, tenant),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    USAGE_METER.record_request(
+        tenant_id=tenant["tenant_id"],
+        endpoint="/v1/agent/runs/resume",
+        task="agent_resume",
+        latency_ms=0.0,
+        status_code=200,
+    )
+    return AgentRunResponse(**updated.model_dump())
 
 
 @app.get("/v1/agent/runs", response_model=List[AgentRunResponse])
@@ -1686,7 +1795,7 @@ def delete_session(
             detail=f"Session '{session_id}' not found.",
         )
     if runtime_cognitive_engine is not None:
-        runtime_cognitive_engine.context_engine.clear_session(session_id=session_id, tenant_id=tenant["tenant_id"])
+        runtime_cognitive_engine.clear_session(tenant_id=tenant["tenant_id"], session_id=session_id)
     return {"deleted": True, "session_id": session_id}
 
 
@@ -1735,7 +1844,7 @@ async def upload_document(
     tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
 ):
     """Uploads and extracts text from PDF, DOCX, or TXT files, indexing chunks with tenant isolation."""
-    contents = await file.read()
+    contents = await file.read(MAX_REQUEST_BODY_BYTES + 1)
     if len(contents) > MAX_REQUEST_BODY_BYTES:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -1743,7 +1852,9 @@ async def upload_document(
         )
 
     try:
-        doc_meta, chunks = DOCUMENT_MANAGER.index_uploaded_file(
+        # Parsing is CPU-bound: keep it off the event loop
+        doc_meta, chunks = await asyncio.to_thread(
+            DOCUMENT_MANAGER.index_uploaded_file,
             tenant_id=tenant["tenant_id"],
             filename=file.filename or "uploaded_document.txt",
             file_bytes=contents,
@@ -1952,4 +2063,4 @@ def get_metering(tenant: Dict[str, str] = Depends(authenticate_and_rate_limit)):
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host=os.environ.get("CDM_HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8000")))

@@ -258,6 +258,7 @@ def test_blocker2_reproducible_dependencies_lockfile():
         assert required in pinned_pkgs, f"Missing core pinned dependency: {required}"
 
 
+@pytest.mark.requires_weights
 def test_blocker1_offline_neural_inference_verified():
     """Verify that model.safetensors has exact size, SHA-256, 215 tensors, and runs offline inference without fallbacks."""
     import safetensors.torch
@@ -336,7 +337,7 @@ def test_blocker5_independent_benchmark_and_dataset_provenance():
     assert manifest["dataset_version"] == "2.0.0"
     assert manifest["split_counts"]["train"] == 308
     assert manifest["split_counts"]["validation"] == 150
-    assert manifest["split_counts"]["test"] == 150
+    assert manifest["split_counts"]["test"] == 200
     assert manifest["split_counts"]["heldout_domain_test"] == 8
 
     # Provenance accounting: transparent disclosure of real vs synthetic

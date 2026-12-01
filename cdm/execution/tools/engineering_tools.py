@@ -11,7 +11,40 @@ import re
 import subprocess
 
 from cdm.execution.tools.base import BaseTool
-from cdm.execution.tools.file_tool import _resolve_sandbox_path, get_default_sandbox_root
+from cdm.execution.tools.file_tool import (
+    _resolve_sandbox_path,
+    get_default_sandbox_root,
+    get_tenant_sandbox_dir,
+    reject_git_metadata_path,
+)
+
+
+def _run_sandboxed_git(git_args, sandbox_root: str, tenant_id: str, isolate_tenants: bool, timeout: float):
+    """Runs git confined to the (tenant) sandbox: never discovers a parent repository and never
+    executes programs named by repository-controlled configuration.
+    """
+    root = get_tenant_sandbox_dir(sandbox_root, tenant_id) if isolate_tenants else sandbox_root
+    cwd = os.path.realpath(root)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(cwd)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    base = ["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}"]
+
+    def call(args):
+        return subprocess.run(
+            base + args, cwd=cwd, env=env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=timeout, shell=False,
+        )
+
+    if isolate_tenants:
+        # Clean/process filters and includes cannot be switched off per call, so refuse repositories that define them.
+        cfg = call(["config", "--list", "--show-scope", "--name-only"])
+        for line in (cfg.stdout or "").splitlines():
+            scope, _, name = line.partition("\t")
+            if scope in ("local", "worktree") and name.strip().lower().startswith(("filter.", "include", "extensions.worktreeconfig")):
+                raise PermissionError(f"Repository-controlled git config '{name.strip()}' is not permitted in a tenant sandbox.")
+
+    return call(git_args)
 
 
 class RepoSearchTool(BaseTool):
@@ -199,6 +232,7 @@ class EnhancedFileEditTool(BaseTool):
         if not path or old_str is None or new_str is None:
             raise ValueError("Parameters 'path', 'old_str', and 'new_str' are required.")
 
+        reject_git_metadata_path(path)
         target = _resolve_sandbox_path(path, self.sandbox_root, tenant_id=tenant_id if self.isolate_tenants else None)
         if not os.path.isfile(target):
             raise FileNotFoundError(f"File not found: {path}")
@@ -249,6 +283,7 @@ class FileCreateTool(BaseTool):
         if not path:
             raise ValueError("Parameter 'path' is required.")
 
+        reject_git_metadata_path(path)
         target = _resolve_sandbox_path(path, self.sandbox_root, tenant_id=tenant_id if self.isolate_tenants else None)
         os.makedirs(os.path.dirname(target), exist_ok=True)
 
@@ -437,33 +472,32 @@ class RunTestsTool(BaseTool):
 class GitDiffTool(BaseTool):
     """Produces git diff output for modified files within the repository."""
 
-    def __init__(self, sandbox_root: Optional[str] = None):
+    def __init__(self, sandbox_root: Optional[str] = None, isolate_tenants: bool = False):
         super().__init__(
             name="git_diff",
             description="Returns git diff output of changes made in the repository.",
         )
         self.sandbox_root = sandbox_root or get_default_sandbox_root()
+        self.isolate_tenants = isolate_tenants
 
     def _run(self, args: Dict[str, Any], tenant_id: str) -> Dict[str, Any]:
         subpath = args.get("path")
         staged = bool(args.get("staged", False))
 
-        cmd = ["git", "diff"]
+        cmd = ["diff", "--no-ext-diff", "--no-textconv"]
         if staged:
             cmd.append("--cached")
         if subpath:
-            valid_path = _resolve_sandbox_path(subpath, self.sandbox_root)
-            cmd.append(os.path.relpath(valid_path, self.sandbox_root))
+            valid_path = _resolve_sandbox_path(
+                subpath, self.sandbox_root, tenant_id=tenant_id if self.isolate_tenants else None
+            )
+            root = get_tenant_sandbox_dir(self.sandbox_root, tenant_id) if self.isolate_tenants else self.sandbox_root
+            cmd.extend(["--", os.path.relpath(valid_path, os.path.realpath(root))])
 
         try:
-            res = subprocess.run(
-                cmd,
-                cwd=self.sandbox_root,
-                capture_output=True,
-                text=True,
-                timeout=15.0,
-                shell=False,
-            )
+            res = _run_sandboxed_git(cmd, self.sandbox_root, tenant_id, self.isolate_tenants, timeout=15.0)
+            if res.returncode != 0:
+                return {"diff": "", "error": (res.stderr or "git diff failed").strip()[:500], "exit_code": res.returncode}
             diff_text = res.stdout or ""
             truncated = len(diff_text) > 32768
             return {
@@ -482,23 +516,21 @@ class GitDiffTool(BaseTool):
 class GitStatusTool(BaseTool):
     """Returns structured git status (staged, unstaged, untracked)."""
 
-    def __init__(self, sandbox_root: Optional[str] = None):
+    def __init__(self, sandbox_root: Optional[str] = None, isolate_tenants: bool = False):
         super().__init__(
             name="git_status",
             description="Returns porcelain git status of modified, staged, and untracked files.",
         )
         self.sandbox_root = sandbox_root or get_default_sandbox_root()
+        self.isolate_tenants = isolate_tenants
 
     def _run(self, args: Dict[str, Any], tenant_id: str) -> Dict[str, Any]:
         try:
-            res = subprocess.run(
-                ["git", "status", "--porcelain"],
-                cwd=self.sandbox_root,
-                capture_output=True,
-                text=True,
-                timeout=10.0,
-                shell=False,
+            res = _run_sandboxed_git(
+                ["status", "--porcelain"], self.sandbox_root, tenant_id, self.isolate_tenants, timeout=10.0
             )
+            if res.returncode != 0:
+                return {"error": (res.stderr or "git status failed").strip()[:500], "clean": False}
             staged = []
             unstaged = []
             untracked = []

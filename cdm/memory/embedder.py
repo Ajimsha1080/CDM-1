@@ -65,8 +65,7 @@ class SemanticMemoryEmbedder:
 
                 tokens = self.tokenizer(
                     text,
-                    max_length=64,
-                    padding="max_length",
+                    max_length=256,  # document chunks run to ~150 tokens; 64 silently dropped most of each one
                     truncation=True,
                     return_tensors="pt",
                 )
@@ -97,7 +96,7 @@ class SemanticMemoryEmbedder:
                     else:
                         raise AttributeError("Language encoder has no recognizable forward or transformer module")
 
-                    vec = pooled[: self.dim].cpu().float().numpy().tolist()
+                    vec = pooled.cpu().float().numpy().tolist()
                     norm = math.sqrt(sum(x * x for x in vec))
                     if norm > 1e-6:
                         self.last_embedding_mode = "transformer"

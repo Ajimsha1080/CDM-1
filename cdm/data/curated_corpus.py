@@ -3,7 +3,7 @@ Separates verified real-world benchmark records from curated synthetic examples,
 applies exact and semantic deduplication, and enforces multi-class and multi-domain balance.
 """
 
-from typing import List, Tuple
+from typing import List, Tuple, Optional
 import os
 import json
 import hashlib
@@ -215,6 +215,8 @@ def build_externally_sourced_cases(candidates: List[CandidateAction]) -> List[De
             )
         )
     return examples
+
+
 
 
 def build_curated_synthetic_cases(candidates: List[CandidateAction], cycles: int = 15) -> List[DecisionExample]:
@@ -527,6 +529,8 @@ def build_curated_synthetic_cases(candidates: List[CandidateAction], cycles: int
     return examples
 
 
+
+
 def build_heldout_domain_cases(candidates: List[CandidateAction]) -> List[DecisionExample]:
     """Separate domain-held-out generalization dataset (clinical triage and regulatory compliance).
     These domains are held out entirely to evaluate out-of-domain generalization.
@@ -678,6 +682,8 @@ def build_heldout_domain_cases(candidates: List[CandidateAction]) -> List[Decisi
     return examples
 
 
+
+
 def deduplicate_corpus(examples: List[DecisionExample]) -> Tuple[List[DecisionExample], int, int]:
     """Exact content hash and semantic near-duplicate elimination."""
     seen_exact_hashes = set()
@@ -762,3 +768,117 @@ def load_dataset_from_disk(input_path: str) -> List[DecisionExample]:
                 data = json.loads(line.strip())
                 examples.append(DecisionExample.model_validate(data))
     return examples
+
+
+def build_distinct_test_cases(candidates: Optional[List[CandidateAction]] = None) -> List[DecisionExample]:
+    """50 distinct unseen test cases (10 per domain) with completely fresh wording,
+    never paraphrasing training templates, for honest held-out evaluation.
+    """
+    cands = candidates or get_standard_candidate_set()
+    specs = [
+        # customer_support (10)
+        ("customer_support", 1, "act_issue_refund", 1, 0, 88.0, "Annual gym software renewal processed after written cancellation notice; billing ledger confirms timestamp.", -0.5, 79.0, 14.0, 10.0),
+        ("customer_support", 1, "act_auto_resolve", 0, 0, 85.0, "Member wants PDF receipt regenerated for settled February coworking desk invoice.", 0.3, 35.0, 22.0, 36.0),
+        ("customer_support", 1, "act_escalate_tier2", 3, 2, 91.0, "Healthcare clinic portal shows stale patient appointment schedules after timezone patch.", -0.85, 3800.0, 30.0, 1.0),
+        ("customer_support", 1, "act_issue_refund", 1, 0, 87.0, "Express courier lost perishable coffee shipment in transit; tracking frozen for nine days.", -0.6, 54.0, 18.0, 8.0),
+        ("customer_support", 1, "act_request_info", 1, 1, 79.0, "Mobile app crashes when exporting tax ledger CSV; awaiting device OS version.", -0.2, 240.0, 16.0, 12.0),
+        ("customer_support", 0, "act_auto_resolve", 0, 1, 18.0, "Guest demands complimentary flight rebooking on nonrefundable basic economy fare after missing boarding.", -0.4, 310.0, 4.0, 24.0),
+        ("customer_support", 0, "act_request_info", 2, 2, 26.0, "Caller disputes hardware warranty voidance without serial tag photo or repair ticket.", -0.55, 620.0, 7.0, 14.0),
+        ("customer_support", 0, "act_auto_resolve", 0, 1, 15.0, "Free-tier hobbyist asks for retroactive enterprise SLA credits from prior quarter.", -0.1, 0.0, 5.0, 40.0),
+        ("customer_support", 0, "act_escalate_tier2", 2, 3, 21.0, "Repeated chargeback threats paired with mismatched billing ZIP and disposable email.", -0.75, 1950.0, 2.0, 3.0),
+        ("customer_support", 0, "act_request_info", 1, 1, 30.0, "Partner claims API webhook dropped events without supplying delivery correlation UUID.", -0.25, 450.0, 11.0, 16.0),
+        # business_operations (10)
+        ("business_operations", 1, "act_auto_resolve", 0, 0, 86.0, "Nightly parquet compaction finished ahead of schedule; warehouse query latency dropped.", 0.5, 0.0, 36.0, 48.0),
+        ("business_operations", 1, "act_escalate_tier2", 3, 3, 96.0, "Kubernetes ingress controller exhausting ephemeral ports across Tokyo production zone.", -0.9, 72000.0, 42.0, 0.5),
+        ("business_operations", 1, "act_auto_resolve", 0, 0, 83.0, "Automated rotating secrets job updated staging Redis credentials without dropped connections.", 0.4, 0.0, 28.0, 48.0),
+        ("business_operations", 1, "act_request_info", 1, 1, 77.0, "Facilities vendor submitted HVAC maintenance addendum lacking floor-plan scope appendix.", 0.0, 6400.0, 24.0, 18.0),
+        ("business_operations", 1, "act_escalate_tier2", 2, 2, 90.0, "Warehouse barcode scanners losing Wi-Fi lease during peak outbound pallet loading.", -0.7, 29000.0, 32.0, 1.5),
+        ("business_operations", 0, "act_escalate_tier2", 3, 3, 14.0, "Unregistered contractor laptop attempted SSH tunnel into payroll database bastion.", -0.95, 95000.0, 12.0, 0.25),
+        ("business_operations", 0, "act_request_info", 1, 1, 33.0, "Travel expense reimbursement includes handwritten taxi receipt without mileage origin.", -0.15, 280.0, 15.0, 20.0),
+        ("business_operations", 0, "act_auto_resolve", 0, 1, 20.0, "Duplicate purchase order submitted for identical office monitors already received Tuesday.", -0.2, 1800.0, 20.0, 24.0),
+        ("business_operations", 0, "act_request_info", 2, 2, 27.0, "Cloud GPU quota increase request omits project budget owner sign-off.", -0.3, 14000.0, 9.0, 10.0),
+        ("business_operations", 0, "act_escalate_tier2", 3, 3, 16.0, "CI runner leaked temporary artifact bucket policy allowing anonymous directory listing.", -0.88, 50000.0, 18.0, 0.5),
+        # finance_and_credit (10)
+        ("finance_and_credit", 1, "act_auto_resolve", 0, 0, 93.0, "Longstanding dental practice requests routine ACH daily cap bump with clean settlement history.", 0.6, 12000.0, 54.0, 24.0),
+        ("finance_and_credit", 1, "act_issue_refund", 1, 0, 86.0, "Double debit posted on commuter transit card; clearinghouse reversal already settled.", -0.3, 62.0, 26.0, 12.0),
+        ("finance_and_credit", 1, "act_request_info", 1, 1, 78.0, "Equipment leasing applicant passes credit floor; awaiting notarized corporate resolution.", 0.1, 48000.0, 30.0, 16.0),
+        ("finance_and_credit", 1, "act_auto_resolve", 0, 0, 90.0, "Treasury sweep transfer between verified domestic parent and subsidiary accounts.", 0.5, 250000.0, 60.0, 12.0),
+        ("finance_and_credit", 1, "act_escalate_tier2", 2, 2, 84.0, "Commercial borrower requests covenant waiver following seasonal hurricane supply disruption.", -0.4, 320000.0, 45.0, 4.0),
+        ("finance_and_credit", 0, "act_escalate_tier2", 3, 3, 12.0, "Dormant checking account suddenly receives structured sub-threshold deposits from offshore wallets.", -0.85, 89000.0, 3.0, 1.0),
+        ("finance_and_credit", 0, "act_request_info", 2, 2, 28.0, "Small business loan package lists conflicting revenue totals between P&L and bank statements.", -0.45, 75000.0, 8.0, 14.0),
+        ("finance_and_credit", 0, "act_auto_resolve", 0, 1, 19.0, "Applicant seeks instant unsecured credit line increase three days after missed minimum payment.", -0.35, 10000.0, 6.0, 24.0),
+        ("finance_and_credit", 0, "act_escalate_tier2", 3, 3, 15.0, "Synthetic identity signals detected across five simultaneous credit card applications.", -0.9, 60000.0, 1.0, 0.5),
+        ("finance_and_credit", 0, "act_request_info", 1, 2, 29.0, "Cross-border wire beneficiary name differs from registered vendor incorporation certificate.", -0.5, 41000.0, 12.0, 8.0),
+        # communication (10)
+        ("communication", 1, "act_auto_resolve", 0, 0, 87.0, "SPF and DKIM DNS records propagated cleanly for marketing subdomain.", 0.4, 0.0, 24.0, 24.0),
+        ("communication", 1, "act_request_info", 1, 1, 79.0, "Enterprise tenant requests dedicated toll-free SMS short code after carrier vetting.", 0.2, 1800.0, 20.0, 16.0),
+        ("communication", 1, "act_escalate_tier2", 3, 3, 94.0, "Emergency VoIP trunk failover triggered after regional fiber cut impacted hospital calls.", -0.88, 65000.0, 40.0, 0.25),
+        ("communication", 1, "act_auto_resolve", 0, 0, 84.0, "Push notification certificate renewed cleanly 45 days ahead of Apple expiration.", 0.45, 0.0, 32.0, 48.0),
+        ("communication", 1, "act_request_info", 1, 1, 76.0, "University alumni portal requests daily email throughput bump for graduation week.", 0.15, 900.0, 28.0, 18.0),
+        ("communication", 0, "act_escalate_tier2", 3, 3, 13.0, "Compromised webhook secret replayed forged payment-succeeded callbacks from unknown ASN.", -0.92, 40000.0, 15.0, 0.5),
+        ("communication", 0, "act_request_info", 1, 2, 25.0, "Bulk WhatsApp template rejected for promotional phrasing inside transactional utility category.", -0.25, 400.0, 10.0, 12.0),
+        ("communication", 0, "act_auto_resolve", 0, 1, 18.0, "Suspended trial workspace asks to bypass phone verification before sending outbound blasts.", -0.3, 100.0, 1.0, 24.0),
+        ("communication", 0, "act_escalate_tier2", 2, 3, 16.0, "Caller spoofing internal helpdesk extension to solicit MFA recovery codes from staff.", -0.85, 55000.0, 12.0, 0.5),
+        ("communication", 0, "act_request_info", 1, 1, 31.0, "SIP peering ticket missing packet capture PCAP and codec negotiation trace.", -0.2, 2200.0, 14.0, 14.0),
+        # retail (10)
+        ("retail", 1, "act_issue_refund", 1, 0, 90.0, "Ceramic dinnerware set arrived cracked inside intact outer carton; unboxing video verified.", -0.55, 115.0, 16.0, 10.0),
+        ("retail", 1, "act_auto_resolve", 0, 0, 86.0, "Shopper exchanges unworn winter jacket for larger size within fourteen days.", 0.35, 140.0, 22.0, 24.0),
+        ("retail", 1, "act_issue_refund", 1, 0, 88.0, "Curbside grocery pickup omitted chilled dairy bag; store POS inventory confirms overage.", -0.4, 28.0, 18.0, 6.0),
+        ("retail", 1, "act_auto_resolve", 0, 0, 84.0, "Gift card balance merge requested between two verified loyalty accounts.", 0.4, 75.0, 26.0, 36.0),
+        ("retail", 1, "act_request_info", 1, 1, 77.0, "Custom-engraved ring resize request awaiting updated finger measurement card.", 0.05, 480.0, 14.0, 18.0),
+        ("retail", 0, "act_auto_resolve", 0, 1, 17.0, "Buyer requests cash refund on opened single-use software license key redeemed yesterday.", -0.45, 130.0, 5.0, 20.0),
+        ("retail", 0, "act_escalate_tier2", 2, 3, 15.0, "Return parcel contained bricks matching weight of high-end mirrorless camera kit.", -0.9, 3400.0, 4.0, 2.0),
+        ("retail", 0, "act_request_info", 1, 2, 24.0, "Warranty replacement claim on espresso grinder lacks purchase receipt or batch stamp.", -0.35, 290.0, 9.0, 16.0),
+        ("retail", 0, "act_auto_resolve", 0, 1, 19.0, "Shopper demands Black Friday coupon retroactively on clearance mattress bought ninety days ago.", -0.25, 210.0, 8.0, 24.0),
+        ("retail", 0, "act_request_info", 2, 2, 23.0, "Freight pallet shortage claim omits signed bill of lading notation from receiving dock.", -0.5, 4600.0, 11.0, 12.0),
+    ]
+    out: List[DecisionExample] = []
+    for idx, (dom, b, cand, prio, risk, score, txt, sent, val, tenure, sla) in enumerate(specs, start=1):
+        cid = f"CUST-UNSEEN-{idx:03d}"
+        out.append(
+            DecisionExample(
+                example_id=f"UNSEEN-{dom[:3].upper()}-{idx:03d}",
+                domain=dom,
+                input_text=txt,
+                structured_features={
+                    "sentiment_score": sent,
+                    "interaction_count": float((idx % 3) + 1),
+                    "account_tenure_months": tenure,
+                    "monetary_value_usd": val,
+                    "sla_remaining_hours": sla,
+                    "historical_escalation_rate": 0.05 * (idx % 4),
+                    "domain": dom,
+                    "channel": "email" if idx % 2 == 0 else "chat",
+                    "customer_tier": "enterprise" if val > 10000 else ("professional" if val > 200 else "starter"),
+                    "urgency_level": "critical" if prio >= 3 else ("high" if prio == 2 else ("medium" if prio == 1 else "low")),
+                    "customer_id": cid,
+                },
+                context=f"Domain: {dom} | Unseen distinct evaluation case.",
+                objective="Evaluate generalization on distinct unseen scenarios.",
+                candidate_actions=cands,
+                constraints=[],
+                target_decision=TargetDecision(
+                    binary_decision=b,
+                    selected_candidate_id=cand,
+                    decision_score=score,
+                    priority_level=prio,
+                    risk_level=risk,
+                ),
+                evidence=[f"Distinct test case #{idx}"],
+                label_provenance=LabelProvenance(
+                    source_type="curated_distinct_test",
+                    verifier_id="cdm_eval_curator",
+                    verification_method="manual_distinct_case",
+                    synthetic=True,
+                    notes="Distinct held-out test scenario with non-overlapping wording.",
+                ),
+                outcome_label=OutcomeLabel(
+                    observed_outcome_binary=b,
+                    observed_outcome_multiclass=0 if b == 1 else 1,
+                    observed_resolution_time_hours=1.0,
+                    observed_risk_realized=0.1 * risk,
+                ),
+                temporal_timestamp=f"2026-12-{(idx % 28) + 1:02d}T12:00:00Z",
+            )
+        )
+    return out

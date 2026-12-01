@@ -78,7 +78,10 @@ class LearnedTransitionPredictor:
                         if not line:
                             continue
                         rec = json.loads(line)
-                        action = rec.get("action") or rec.get("tool")
+                        proposed = rec.get("proposed_action")
+                        action = rec.get("action") or rec.get("tool") or (
+                            proposed.get("tool") if isinstance(proposed, dict) else None
+                        )
                         state_t = rec.get("state_before") or rec.get("state_metrics")
                         state_next = rec.get("state_after") or rec.get("next_state_metrics")
                         if action and isinstance(state_t, dict) and isinstance(state_next, dict):
@@ -109,6 +112,14 @@ class WorldModel:
         self.transition_predictor.min_samples = min_samples
         transitions = LearnedTransitionPredictor.load_transitions_from_audit(audit_dir)
         return self.transition_predictor.fit(transitions)
+
+    def numeric_metrics(self) -> Dict[str, float]:
+        """Snapshot of numeric environment metrics, as recorded in audit transitions."""
+        return {
+            k: float(v)
+            for k, v in self.state.environment_metrics.items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        }
 
     def record_observed_fact(self, key: str, value: Any) -> None:
         """Records ground-truth empirical facts directly observed from perception or verified telemetry."""
@@ -185,7 +196,8 @@ class WorldModel:
         params = action_params or {}
         simulated = (base_state or self.state).model_copy(deep=True)
 
-        if self.transition_predictor.is_trained:
+        # Only use the learned model for actions it has seen.
+        if self.transition_predictor.is_trained and action.lower() in self.transition_predictor.action_vocab:
             predicted_metrics = self.transition_predictor.predict(simulated.environment_metrics, action)
             simulated.environment_metrics.update(predicted_metrics)
             simulated.simulated_state[f"transition_{action}"] = {
@@ -196,7 +208,7 @@ class WorldModel:
             return simulated
 
         action_clean = action.lower()
-        transition_delta = {"action": action, "parameters": params}
+        transition_delta = {"action": action, "parameters": params, "mode": "hand_written_fallback"}
         if "escalate" in action_clean:
             # Escalation reduces SLA remaining hours and increases operational urgency
             sla = simulated.environment_metrics.get("sla_remaining_hours", 12.0)

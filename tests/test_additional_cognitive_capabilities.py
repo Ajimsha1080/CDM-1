@@ -9,7 +9,7 @@ Verifies all P0 and P1 requirements:
 7. Hard Security Prohibitions Enforcement in Tool Orchestration
 8. Evidence and Citation Management with Unsupported Claim Detection
 9. Answer Validation (Decision consistency, Abstention preservation, Zero fabricated execution)
-10. Multimodal Ingestion (Text, Tabular, Document, Image) and Uncertainty Tracking
+10. Multimodal Ingestion (Text, Tabular, Document) and Uncertainty Tracking
 11. Observability and Secret/Credential Masking in Traces
 12. Streaming SSE & User Feedback Storage Segregation
 13. Comprehensive Evaluation Framework across all 10 Quality Dimensions
@@ -349,7 +349,7 @@ def test_9_answer_validation_rules():
 
 
 def test_10_multimodal_ingestion_and_uncertainty():
-    """Verifies multimodal processing of text, tabular features, documents, and image stimulus."""
+    """Verifies multimodal processing of text, tabular features and documents."""
     processor = MultimodalProcessor()
 
     doc_sample = {
@@ -357,21 +357,15 @@ def test_10_multimodal_ingestion_and_uncertainty():
         "type": "json",
         "content": json.dumps({"incident_code": "ERR-503", "affected_nodes": ["node_1", "node_2"]}),
     }
-    img_sample = {
-        "name": "broken_package_photo.png",
-        "metadata": {"ocr_text": "CRACKED GLASS - FRAGILE ITEM", "labels": ["shipping_damage"]},
-    }
 
     result = processor.ingest(
         text="Customer ticket reporting damaged shipment.",
         structured_features={"monetary_value_usd": 85.0},
         documents=[doc_sample],
-        images=[img_sample],
     )
 
     assert isinstance(result, MultimodalIngestionResult)
-    assert len(result.modality_contents) == 3  # text/tabular, document, image
-    assert "CRACKED GLASS" in result.unified_text
+    assert len(result.modality_contents) == 2  # text/tabular, document
     assert "ERR-503" in result.unified_text
     assert result.overall_extraction_uncertainty < 0.30
     assert len(result.extraction_failures) == 0

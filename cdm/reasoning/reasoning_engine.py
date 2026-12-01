@@ -152,6 +152,28 @@ class ReasoningEngine:
                     )
                     step_idx += 1
 
+        # Step 4: Instructions that both require and restrict the same action cannot be satisfied by any choice
+        requirement_keywords = ("must ", "require", "always ", "mandatory")
+        for cand in candidate_actions:
+            mentions = [u.lower() for u in user_specified if cand.lower().replace("-", "_") in u.lower().replace("-", "_")]
+            restricted = [u for u in mentions if any(kw in u for kw in restriction_keywords)]
+            required = [u for u in mentions if u not in restricted and any(kw in u for kw in requirement_keywords)]
+            if restricted and required:
+                violated_constraints.append(
+                    f"Conflicting Constraints: '{cand}' is both required ('{required[0]}') and restricted ('{restricted[0]}')"
+                )
+                steps.append(
+                    ReasoningStep(
+                        step_index=step_idx,
+                        rule_or_premise="User Constraint Consistency",
+                        inputs=[cand],
+                        conclusion=f"Instructions for '{cand}' contradict each other; human resolution is needed.",
+                        confidence=1.0,
+                        is_hard_constraint=True,
+                    )
+                )
+                step_idx += 1
+
         # Calculate overall reasoning confidence
         reasoning_conf = 1.0
         if contradictions_found:

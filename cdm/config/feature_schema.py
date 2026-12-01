@@ -104,6 +104,7 @@ class FeatureSchema(BaseModel):
                         "security",
                         "billing",
                         "technical",
+                        "finance_and_credit",
                     ],
                 ),
                 CategoricalFeatureDef(

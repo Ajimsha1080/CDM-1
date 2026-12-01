@@ -11,7 +11,6 @@ Never pass as CLI arguments, print, or write to disk.
 import os
 import sys
 import json
-import hashlib
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent

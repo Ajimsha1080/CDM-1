@@ -24,7 +24,6 @@ if str(_REPO_ROOT) not in sys.path:
 
 import time
 import json
-import uuid
 import logging
 import argparse
 import subprocess
@@ -38,7 +37,7 @@ from research.swe_eval.configs import (
 )
 from cdm.llm.base import LLMMessage
 from cdm.llm.factory import get_llm_provider
-from cdm.llm.anthropic_provider import AnthropicProvider
+from cdm.execution.tools.engineering_tools import GitDiffTool
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("cdm.swe_eval")

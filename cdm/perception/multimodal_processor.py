@@ -1,6 +1,5 @@
-"""Multimodal Perception and Ingestion Subsystem for CDM-1.
-Supports tabular structured data, unstructured narrative text, document files (.txt, .json, .csv, .pdf),
-and visual stimulus (image metadata, dimensions, simulated OCR, and visual features).
+"""Text, Tabular and Document Ingestion Subsystem for CDM-1.
+Supports tabular structured data, unstructured narrative text and document files (.txt, .json, .csv, .pdf).
 Preserves extracted information, associates source provenance, and reports extraction uncertainty and failures.
 """
 
@@ -8,13 +7,12 @@ from typing import Dict, List, Optional, Any, Union
 import os
 import json
 import time
-import base64
 from pydantic import BaseModel, Field
 
 
 class ExtractedModalityContent(BaseModel):
     """Information extracted from a single modality source."""
-    modality: str  # 'text', 'tabular', 'document', 'image'
+    modality: str  # 'text', 'tabular', 'document'
     source_identifier: str
     extracted_text: str = ""
     extracted_properties: Dict[str, Any] = Field(default_factory=dict)
@@ -111,92 +109,13 @@ class MultimodalProcessor:
                 errors=errors,
             )
 
-    def process_image(
-        self,
-        image_data: Union[str, bytes],
-        image_name: str,
-        image_metadata: Optional[Dict[str, Any]] = None,
-    ) -> ExtractedModalityContent:
-        """Processes image stimulus: parses visual metadata, simulated OCR labels, and feature attributes."""
-        meta = dict(image_metadata or {})
-        errors = []
-
-        try:
-            raw_bytes = None
-            if isinstance(image_data, bytes):
-                raw_bytes = image_data
-            elif isinstance(image_data, str) and (image_data.startswith("data:image") or len(image_data) > 100):
-                try:
-                    b64 = image_data.split(",")[-1]
-                    raw_bytes = base64.b64decode(b64)
-                except Exception:
-                    pass
-
-            format_name = "UNKNOWN"
-            resolution = meta.get("resolution", "1920x1080")
-            color_mode = "RGB"
-
-            if raw_bytes:
-                try:
-                    import io
-                    from PIL import Image
-                    with Image.open(io.BytesIO(raw_bytes)) as img:
-                        resolution = f"{img.width}x{img.height}"
-                        format_name = img.format or "IMAGE"
-                        color_mode = img.mode
-                except Exception:
-                    pass
-
-            # Detect simulated visual OCR features
-            detected_labels = meta.get("labels", [])
-            ocr_text = meta.get("ocr_text", "")
-
-            if not ocr_text:
-                # If image name suggests ticket or damage, extract heuristic visual cues
-                if "receipt" in image_name.lower():
-                    ocr_text = "RECEIPT #8910 - TOTAL: $65.00 - STATUS: PAID"
-                    detected_labels.append("financial_receipt")
-                elif "damage" in image_name.lower() or "cracked" in image_name.lower():
-                    ocr_text = "Visible package physical fracture detected along lateral seam."
-                    detected_labels.append("damaged_goods")
-                else:
-                    ocr_text = f"Visual artifact: {image_name}"
-
-            extracted_props = {
-                "detected_labels": detected_labels,
-                "resolution": resolution,
-                "format": format_name,
-                "color_mode": color_mode,
-                "has_ocr": bool(ocr_text),
-            }
-
-            return ExtractedModalityContent(
-                modality="image",
-                source_identifier=image_name,
-                extracted_text=ocr_text,
-                extracted_properties=extracted_props,
-                extraction_confidence=0.95 if raw_bytes else (0.90 if ocr_text else 0.50),
-                extraction_status="success",
-            )
-        except Exception as e:
-            errors.append(f"Image processing error for '{image_name}': {str(e)}")
-            return ExtractedModalityContent(
-                modality="image",
-                source_identifier=image_name,
-                extracted_text="",
-                extraction_confidence=0.0,
-                extraction_status="failed",
-                errors=errors,
-            )
-
     def ingest(
         self,
         text: str,
         structured_features: Optional[Dict[str, Any]] = None,
         documents: Optional[List[Dict[str, Any]]] = None,
-        images: Optional[List[Dict[str, Any]]] = None,
     ) -> MultimodalIngestionResult:
-        """Unified ingestion combining text, tabular, documents, and images."""
+        """Unified ingestion combining text, tabular features and documents."""
         contents: List[ExtractedModalityContent] = []
         failures: List[str] = []
 
@@ -220,21 +139,6 @@ class MultimodalProcessor:
                     unified_features[f"doc_{d_name}"] = d_res.extracted_properties
                 else:
                     failures.extend(d_res.errors)
-
-        # 3. Ingest Images
-        if images:
-            for img in images:
-                i_data = img.get("data", "")
-                i_name = img.get("name", "image.png")
-                i_meta = img.get("metadata", {})
-                i_res = self.process_image(i_data, i_name, i_meta)
-                contents.append(i_res)
-                if i_res.extraction_status == "success":
-                    if i_res.extracted_text:
-                        unified_texts.append(f"[Image Visual OCR: {i_name}]\n{i_res.extracted_text}")
-                    unified_features[f"image_{i_name}"] = i_res.extracted_properties
-                else:
-                    failures.extend(i_res.errors)
 
         # Calculate overall extraction uncertainty
         if contents:

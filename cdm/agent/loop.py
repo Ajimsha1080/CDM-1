@@ -144,6 +144,53 @@ class AgentStore:
             finally:
                 conn.close()
 
+    def claim_waiting_run(self, run_id: str) -> bool:
+        """Atomically moves a run out of 'waiting_for_approval' so only one operator decision can act on it.
+        If the process dies while holding the claim, the run stays unapprovable (fails closed).
+        """
+        return self._transition_status(run_id, "waiting_for_approval", "executing_decision")
+
+    def release_waiting_run(self, run_id: str) -> bool:
+        """Releases a claim when the decision was refused before anything executed."""
+        return self._transition_status(run_id, "executing_decision", "waiting_for_approval")
+
+    def fail_abandoned_decisions(self, max_age_seconds: float = 3600.0) -> int:
+        """Marks runs whose approval claim was lost to a crash as failed. They are never re-executed, because the
+        action may already have run.
+        """
+        cutoff = time.time() - max_age_seconds
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                rows = conn.execute(
+                    "SELECT run_id FROM agent_runs WHERE status = 'executing_decision' AND updated_at < ?;", (cutoff,)
+                ).fetchall()
+            finally:
+                conn.close()
+        failed = 0
+        for (run_id,) in rows:
+            if not self._transition_status(run_id, "executing_decision", "failed"):
+                continue
+            run = self.load_run(run_id)
+            run.status = "failed"
+            run.pending_reason = "Process stopped while an approved action was executing; check its effects manually."
+            self.save_run(run)
+            failed += 1
+        return failed
+
+    def _transition_status(self, run_id: str, expected: str, new: str) -> bool:
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                cur = conn.execute(
+                    "UPDATE agent_runs SET status = ?, updated_at = ? WHERE run_id = ? AND status = ?;",
+                    (new, time.time(), run_id, expected),
+                )
+                conn.commit()
+                return cur.rowcount == 1
+            finally:
+                conn.close()
+
     def save_run(self, run: AgentRunState) -> None:
         run.updated_at = time.time()
         payload = json.dumps(run.model_dump())
@@ -240,8 +287,8 @@ class AgentControlLoop:
             "edit_file": EnhancedFileEditTool(sandbox_root=self.sandbox_root, isolate_tenants=self.isolate_tenants),
             "repo_search": RepoSearchTool(sandbox_root=self.sandbox_root, isolate_tenants=self.isolate_tenants),
             "run_tests": RunTestsTool(sandbox_root=self.sandbox_root, isolate_tenants=self.isolate_tenants),
-            "git_diff": GitDiffTool(sandbox_root=self.sandbox_root),
-            "git_status": GitStatusTool(sandbox_root=self.sandbox_root),
+            "git_diff": GitDiffTool(sandbox_root=self.sandbox_root, isolate_tenants=self.isolate_tenants),
+            "git_status": GitStatusTool(sandbox_root=self.sandbox_root, isolate_tenants=self.isolate_tenants),
             "list_directory": ListDirectoryTool(sandbox_root=self.sandbox_root, isolate_tenants=self.isolate_tenants),
             "shell_exec": SandboxedShellTool(working_dir=self.sandbox_root, isolate_tenants=self.isolate_tenants),
             "http_request": HttpCallTool(),
@@ -254,6 +301,19 @@ class AgentControlLoop:
 
     def register_tool(self, tool: BaseTool) -> None:
         self.tools[tool.name] = tool
+
+    @staticmethod
+    def _normalize_exec_result(exec_res: ToolResult) -> ToolResult:
+        """A tool that ran but whose command failed or timed out is not a successful action."""
+        out = exec_res.output
+        if exec_res.success and isinstance(out, dict):
+            code = out.get("exit_code")
+            if out.get("timed_out") or (isinstance(code, int) and code != 0):
+                exec_res.success = False
+                exec_res.error = str(
+                    out.get("failure_summary") or out.get("stderr") or out.get("error") or f"Command exited with code {code}."
+                )[:2048]
+        return exec_res
 
     def _build_history_context(self, run: AgentRunState) -> str:
         """Constructs a token-bounded history context, summarizing older steps when exceeding budget."""
@@ -304,8 +364,14 @@ class AgentControlLoop:
         additional_steps: Optional[int] = None,
         additional_cost_budget: Optional[float] = None,
         resume_loop: bool = True,
+        acknowledged_by: Optional[str] = None,
     ) -> AgentRunState:
-        """Resumes an interrupted, paused, or budget-exhausted run from persistent storage."""
+        """Resumes an interrupted, paused, or budget-exhausted run from persistent storage.
+
+        A run suspended for review without a specific pending action (abstention, repeated failures)
+        resumes only when acknowledged_by names the human operator. A pending action is never
+        bypassed this way: it must go through approve_pending or reject_pending.
+        """
         run = self.store.load_run(run_id)
         if not run:
             raise ValueError(f"Agent run '{run_id}' not found.")
@@ -316,6 +382,20 @@ class AgentControlLoop:
             run.cost_budget_usd += additional_cost_budget
 
         if run.status in ("step_budget_exceeded", "cost_budget_exceeded", "paused", "loop_detected"):
+            run.status = "running"
+            run.pending_reason = None
+        elif run.status == "waiting_for_approval" and not run.pending_action and acknowledged_by:
+            if not self.store.claim_waiting_run(run_id):
+                raise ValueError(f"Run {run_id} is already being handled by another operator.")
+            run.history.append({
+                "step": run.step_count,
+                "tool": "operator_resume",
+                "gate_decision": "operator_acknowledged",
+                "success": None,
+                "approved_by": acknowledged_by,
+                "output": f"Suspension acknowledged: {run.pending_reason}",
+            })
+            run.pending_reason = None
             run.status = "running"
 
         self.store.save_run(run)
@@ -422,7 +502,7 @@ class AgentControlLoop:
         cog_result = self.cognitive_engine.process(
             text=f"Task: {run.task_description}. Goal: {run.goal}",
             structured_features={"step": run.step_count + 1, "cost_usd": run.accumulated_cost_usd, "accumulated_cost": run.accumulated_cost_usd},
-            candidates=candidate_tools[:8],
+            candidates=candidate_tools,
             prohibited_actions=run.prohibited_actions,
             task="agent_control_step",
             goals=[run.goal] if run.goal else None,
@@ -498,7 +578,12 @@ class AgentControlLoop:
         # Build prompt context
         memory_notes = []
         for ep in relevant_episodes:
-            memory_notes.append(f"- Past action '{getattr(ep, 'action_taken', 'action')}' produced outcome '{getattr(ep, 'observed_outcome', '')}' (reward: {getattr(ep, 'reward_signal', 0.0)})")
+            ep_dec = ep.get("decision_made") or {}
+            ep_out = ep.get("verified_outcome") or {}
+            memory_notes.append(
+                f"- Past action '{ep_dec.get('action_taken') or ep_dec.get('decision', 'action')}' produced outcome "
+                f"'{ep_out.get('observed_outcome', '')}' (reward: {ep_out.get('reward_signal', 0.0)})"
+            )
 
         rule_notes = [f"- Policy Rule: {r.get('rule_id', '')} ({r.get('condition_description', '')})" for r in semantic_rules[:3]]
         deduction_notes = [f"- Deduction: {s.conclusion}" for s in reasoning_trace.steps[:3]]
@@ -556,7 +641,15 @@ class AgentControlLoop:
 
         while attempt <= max_retries:
             attempt += 1
-            llm_resp = self.llm.complete(messages=current_messages, schema=AgentActionProposal, tenant_id=run.tenant_id)
+            try:
+                llm_resp = self.llm.complete(messages=current_messages, schema=AgentActionProposal, tenant_id=run.tenant_id)
+            except Exception as e:
+                # Provider outage: park the run so it can be resumed, keeping any cost already accrued.
+                logger.error(f"Run {run.run_id}: LLM provider failure: {e}")
+                run.status = "paused"
+                run.pending_reason = "LLM provider unavailable; resume the run once it has recovered."
+                self.store.save_run(run)
+                return run
             run.accumulated_tokens += (llm_resp.input_tokens + llm_resp.output_tokens)
             run.accumulated_cost_usd += llm_resp.cost_usd
 
@@ -909,6 +1002,7 @@ class AgentControlLoop:
                 v_spec = VerificationSpec.model_validate(run.verification_spec)
                 v_res = OutcomeVerifier.verify(
                     spec=v_spec,
+                    world_state_metrics=world_model.get_state().environment_metrics,
                     sandbox_root=self.sandbox_root,
                     tenant_id=run.tenant_id if self.isolate_tenants else None,
                 )
@@ -1007,6 +1101,7 @@ class AgentControlLoop:
             world_state=world_state,
             tenant_policies=run.tenant_policies,
             prohibited_actions=run.prohibited_actions,
+            authoritative_risk=pred_risk,
         )
 
         step_num = run.step_count + 1
@@ -1065,7 +1160,7 @@ class AgentControlLoop:
         if not tool:
             exec_res = ToolResult(success=False, error=f"Tool '{selected_tool_name}' is not registered.", tool_name=selected_tool_name)
         else:
-            exec_res = tool.execute(args=selected_tool_args, tenant_id=run.tenant_id)
+            exec_res = self._normalize_exec_result(tool.execute(args=selected_tool_args, tenant_id=run.tenant_id))
             run.tool_call_count += 1
 
         # Phase 3: Action-level postcondition verification
@@ -1094,6 +1189,7 @@ class AgentControlLoop:
                 v_spec = VerificationSpec.model_validate(run.verification_spec)
                 goal_res = OutcomeVerifier.verify(
                     spec=v_spec,
+                    world_state_metrics=world_model.get_state().environment_metrics,
                     execution_output=exec_res.output,
                     sandbox_root=self.sandbox_root,
                     tenant_id=run.tenant_id if self.isolate_tenants else None,
@@ -1133,6 +1229,7 @@ class AgentControlLoop:
             step_review_status = "unverified"
 
         # Update episodic memory & world model
+        state_before = world_model.numeric_metrics()
         try:
             self.cognitive_engine.episodic_memory.record_episode(
                 session_id=run.session_id,
@@ -1141,6 +1238,7 @@ class AgentControlLoop:
                 observed_outcome=str(exec_res.output if exec_res.success else exec_res.error)[:512],
                 reward_signal=step_reward,
                 tenant_id=run.tenant_id,
+                embedder=getattr(self.cognitive_engine, "memory_embedder", None),
             )
             world_model.record_transition(
                 session_id=run.session_id,
@@ -1175,6 +1273,8 @@ class AgentControlLoop:
             gate_decision=gate_res.model_dump(),
             execution_result=exec_res.model_dump(),
             verification_result=action_verif_res.model_dump() if action_verif_res else None,
+            state_before=state_before,
+            state_after=world_model.numeric_metrics(),
         )
 
         exec_outcome_state = OutcomeVerifier.classify_execution_state(
@@ -1285,12 +1385,23 @@ class AgentControlLoop:
         if not valid or app_obj is None:
             raise ValueError(f"Cryptographic approval verification failed: {err}")
 
+        # Claim before consuming the nonce: two distinct valid tokens must not execute the action twice.
+        if not self.store.claim_waiting_run(run_id):
+            raise ValueError(f"Run {run_id} is already being handled by another operator.")
+        current = self.store.load_run(run_id)
+        if current is None or current.pending_action != run.pending_action:
+            self.store.release_waiting_run(run_id)
+            raise ValueError(f"Run {run_id} pending action changed while being approved.")
+        run = current
+        step_num = run.step_count + 1
+
         if not self.store.consume_approval_nonce(
             nonce=app_obj.nonce,
             run_id=run.run_id,
             tenant_id=run.tenant_id,
             expires_at=app_obj.expires_at,
         ):
+            self.store.release_waiting_run(run_id)
             raise ValueError("Cryptographic approval verification failed: approval token already used (replay detected).")
 
         approver = app_obj.user_id if app_obj else operator_id
@@ -1317,7 +1428,7 @@ class AgentControlLoop:
         if not tool:
             exec_res = ToolResult(success=False, error=f"Tool '{proposed.tool}' is not registered.", tool_name=proposed.tool)
         else:
-            exec_res = tool.execute(args=proposed.arguments, tenant_id=run.tenant_id)
+            exec_res = self._normalize_exec_result(tool.execute(args=proposed.arguments, tenant_id=run.tenant_id))
             run.tool_call_count += 1
 
         # Action-level postcondition verification
@@ -1347,7 +1458,7 @@ class AgentControlLoop:
                 sandbox_root=self.sandbox_root,
                 tenant_id=run.tenant_id if self.isolate_tenants else None,
             )
-            if getattr(v_spec, "scope", "goal") == "goal" and verif_res.verified:
+            if exec_res.success and getattr(v_spec, "scope", "goal") == "goal" and verif_res.verified:
                 run.status = "completed"
                 run.verification_status = "verified_complete"
 
@@ -1383,6 +1494,7 @@ class AgentControlLoop:
                 observed_outcome=str(exec_res.output if exec_res.success else exec_res.error)[:512],
                 reward_signal=step_reward,
                 tenant_id=run.tenant_id,
+                embedder=getattr(self.cognitive_engine, "memory_embedder", None),
             )
             world_model = self.cognitive_engine.get_isolated_world_model(tenant_id=run.tenant_id, session_id=run.session_id)
             world_model.record_transition(
@@ -1432,10 +1544,16 @@ class AgentControlLoop:
         if not run:
             raise ValueError(f"Run {run_id} not found.")
 
-        if run.status != "waiting_for_approval" or not run.pending_action:
+        if run.status != "waiting_for_approval":
             raise ValueError(f"Run {run_id} is not waiting for human approval.")
+        if not self.store.claim_waiting_run(run_id):
+            raise ValueError(f"Run {run_id} is already being handled by another operator.")
+        run = self.store.load_run(run_id)
 
-        proposed = AgentActionProposal.model_validate(run.pending_action)
+        # Suspensions without a concrete action (abstention, repeated failures) can be rejected too.
+        proposed = AgentActionProposal.model_validate(
+            run.pending_action or {"tool": "none", "arguments": {}, "reason": run.pending_reason or "suspended"}
+        )
         step_num = run.step_count + 1
 
         self.audit.record_step(

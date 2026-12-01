@@ -120,6 +120,8 @@ class EpisodicMemory:
                 vec = embedder.embed(text=f"{goal} {action_taken}")
             except Exception:
                 vec = None
+            if not isinstance(vec, list):
+                vec = None
 
         record = MemoryRecord(
             record_id=record_id,

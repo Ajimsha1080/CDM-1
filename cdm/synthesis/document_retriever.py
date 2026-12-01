@@ -27,6 +27,9 @@ class DocumentPassage(BaseModel):
     provenance_type: str = "document_knowledge"  # 'document_knowledge', 'semantic_rule', 'external_telemetry'
 
 
+MIN_TRANSFORMER_SIMILARITY = 0.88
+
+
 class DocumentKnowledgeRetriever:
     """Manages verified document repository indexing and multi-criteria factual retrieval."""
 
@@ -35,13 +38,19 @@ class DocumentKnowledgeRetriever:
         initial_documents: Optional[List[Dict[str, Any]]] = None,
         vector_store: Optional[PersistentVectorStore] = None,
         vector_storage_path: Optional[str] = None,
+        embedder: Optional[Any] = None,
     ):
         self.documents: Dict[str, Dict[str, Any]] = {}
         self.passages: List[DocumentPassage] = []
+        self.embedder = embedder
         if vector_store is not None:
             self.vector_store = vector_store
+            if embedder is not None and getattr(self.vector_store, "embedder", None) is None:
+                self.vector_store.embedder = embedder
         elif vector_storage_path:
-            self.vector_store = PersistentVectorStore(storage_path=vector_storage_path)
+            self.vector_store = PersistentVectorStore(storage_path=vector_storage_path, embedder=embedder)
+        elif embedder is not None:
+            self.vector_store = PersistentVectorStore(embedder=embedder)
         else:
             self.vector_store = None
 
@@ -98,7 +107,12 @@ class DocumentKnowledgeRetriever:
         version = doc_dict.get("version", "1.0.0")
         chunks = doc_dict.get("chunks", [])
 
-        self.documents[doc_id] = {
+        # Re-indexing replaces this tenant's previous copy instead of duplicating passages.
+        self.delete_document(doc_id, tenant_id=tenant_id)
+
+        existing_doc = self.documents.get(doc_id)
+        doc_key = doc_id if existing_doc is None else f"{tenant_id}:{doc_id}"
+        self.documents[doc_key] = {
             "title": title,
             "source_repository": repo,
             "version": version,
@@ -142,9 +156,9 @@ class DocumentKnowledgeRetriever:
             else:
                 new_passages.append(p)
         self.passages = new_passages
-        if doc_id in self.documents:
-            if not tenant_id or self.documents[doc_id].get("tenant_id") == tenant_id:
-                del self.documents[doc_id]
+        for key in (doc_id, f"{tenant_id}:{doc_id}"):
+            if key in self.documents and (not tenant_id or self.documents[key].get("tenant_id") == tenant_id):
+                del self.documents[key]
         if self.vector_store is not None:
             self.vector_store.delete_document(doc_id=doc_id, tenant_id=tenant_id)
         return removed_count
@@ -161,8 +175,8 @@ class DocumentKnowledgeRetriever:
         Guaranteed zero fabrication: only existing indexed passages can be returned.
         """
         q_terms = set(re.findall(r"\w+", query.lower()))
-        passage_map = {p.passage_id: p for p in self.passages}
-        scores_by_id: Dict[str, float] = {}
+        # Keyed by (tenant, passage): the same file uploaded by two tenants yields identical passage IDs.
+        scores_by_id: Dict[Tuple[str, str], float] = {}
 
         # Filter candidate passages by tenant
         tenant_passages = [
@@ -170,19 +184,26 @@ class DocumentKnowledgeRetriever:
             if not tenant_id or p.tenant_id == tenant_id or p.tenant_id == "default_tenant"
         ]
 
+        passage_map = {(p.tenant_id, p.passage_id): p for p in tenant_passages}
+
         # 1. Lexical token overlap scoring
         for p in tenant_passages:
             p_terms = set(re.findall(r"\w+", p.content.lower()))
             overlap = len(q_terms.intersection(p_terms))
             if overlap > 0:
                 bm25_score = round(overlap / max(1, len(q_terms)), 4)
-                scores_by_id[p.passage_id] = bm25_score
+                scores_by_id[(p.tenant_id, p.passage_id)] = bm25_score
 
         # 2. Dense vector similarity scoring (if vector store enabled)
         if self.vector_store is not None:
             v_matches = self.vector_store.search(query, top_k=top_k * 2, min_similarity=min_score, tenant_id=tenant_id)
             for v_score, rec in v_matches:
-                p_id = rec.metadata.get("passage_id") or rec.record_id
+                if rec.metadata.get("embedding_mode") == "transformer_mean_pool":
+                    # Mean-pooled ModernBERT scores unrelated text up to ~0.87; rescale the usable range
+                    if v_score < MIN_TRANSFORMER_SIMILARITY:
+                        continue
+                    v_score = round(0.5 + 0.5 * (v_score - MIN_TRANSFORMER_SIMILARITY) / (1.0 - MIN_TRANSFORMER_SIMILARITY), 4)
+                p_id = (rec.tenant_id, rec.metadata.get("passage_id") or rec.record_id)
                 if p_id in scores_by_id:
                     # Hybrid fusion: 50% lexical + 50% vector similarity
                     scores_by_id[p_id] = round(0.5 * scores_by_id[p_id] + 0.5 * v_score, 4)

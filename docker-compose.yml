@@ -16,6 +16,10 @@ services:
       - CDM_AGENT_DB=/data/agent_runs.sqlite
       - CDM_HMAC_SECRET=${CDM_HMAC_SECRET:?CDM_HMAC_SECRET must be set (>=32 bytes)}
       - CDM_BOOTSTRAP_API_KEY_HASH=${CDM_BOOTSTRAP_API_KEY_HASH:-}
+      - CDM_BOOTSTRAP_TENANT_ID=${CDM_BOOTSTRAP_TENANT_ID:-bootstrap_tenant}
+      - CDM_BOOTSTRAP_ROLE=${CDM_BOOTSTRAP_ROLE:-approver}
+      - CDM_LLM_PROVIDER=${CDM_LLM_PROVIDER:-anthropic}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - PORT=8000
     volumes:
       - cdm_data:/data

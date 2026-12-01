@@ -5,17 +5,20 @@ performing prerequisite checks and opening the browser automatically.
 """
 
 import os
+import shutil
 import sys
 import time
 import socket
 import subprocess
 import webbrowser
 import signal
-from typing import List, Optional
+from typing import List
 
 BACKEND_PORT = 8000
 FRONTEND_PORT = 3000
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+# Resolved path: on Windows npm is npm.cmd, which needs no shell when given explicitly
+NPM = shutil.which("npm") or "npm"
 PLAYGROUND_DIR = os.path.join(ROOT_DIR, "playground")
 
 
@@ -35,9 +38,9 @@ def check_prerequisites():
     # Check Node / npm
     try:
         node_ver = subprocess.check_output(["node", "--version"], text=True, stderr=subprocess.DEVNULL).strip()
-        npm_ver = subprocess.check_output(["npm", "--version"], shell=True, text=True, stderr=subprocess.DEVNULL).strip()
+        npm_ver = subprocess.check_output([NPM, "--version"], text=True, stderr=subprocess.DEVNULL).strip()
         print(f"[*] Node.js: {node_ver} | npm: {npm_ver}")
-    except Exception as e:
+    except Exception:
         print("[!] ERROR: Node.js and npm are required to run the Developer Playground.")
         print("    Please install Node.js (v18+) from https://nodejs.org/")
         sys.exit(1)
@@ -46,7 +49,7 @@ def check_prerequisites():
     nm_dir = os.path.join(PLAYGROUND_DIR, "node_modules")
     if not os.path.exists(nm_dir):
         print("[*] Installing playground frontend dependencies (npm install)...")
-        res = subprocess.run(["npm", "install"], shell=True, cwd=PLAYGROUND_DIR)
+        res = subprocess.run([NPM, "install"], cwd=PLAYGROUND_DIR)
         if res.returncode != 0:
             print("[!] ERROR: Failed to install frontend dependencies.")
             sys.exit(1)
@@ -83,6 +86,8 @@ def main():
         print(f"[*] Launching CDM-1 FastAPI backend on port {BACKEND_PORT}...")
         backend_env = os.environ.copy()
         backend_env["PYTHONPATH"] = ROOT_DIR
+        # Local developer tool: an unset CDM_ENV means production, which refuses to start without keys
+        backend_env.setdefault("CDM_ENV", "development")
         backend_proc = subprocess.Popen(
             [sys.executable, os.path.join(ROOT_DIR, "api", "main.py")],
             cwd=ROOT_DIR,
@@ -121,8 +126,7 @@ def main():
     else:
         print(f"[*] Launching Next.js Playground on port {FRONTEND_PORT}...")
         frontend_proc = subprocess.Popen(
-            ["npm", "run", "dev"],
-            shell=True,
+            [NPM, "run", "dev"],
             cwd=PLAYGROUND_DIR,
         )
         processes.append(frontend_proc)

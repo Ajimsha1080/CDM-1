@@ -11,8 +11,6 @@
 
 import sys
 import os
-import json
-import time
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -22,7 +20,6 @@ if str(ROOT_DIR) not in sys.path:
 from fastapi.testclient import TestClient
 from api.main import app, KEY_MANAGER
 from cdm.execution.audit import AuditTrailManager
-from cdm.inference.provenance import PredictionProvenance
 
 
 def main():
@@ -125,7 +122,7 @@ def main():
             audit_mgr = AuditTrailManager(audit_dir=audit_dir)
             valid, issues = audit_mgr.verify_run_audit(run_id)
             if valid:
-                print(f"    [+] HMAC Signature Verification: PASSED (All step signatures verified)")
+                print("    [+] HMAC Signature Verification: PASSED (All step signatures verified)")
             else:
                 print(f"    [-] HMAC Signature Verification: FAILED (Issues: {issues})")
                 success = False

@@ -61,7 +61,7 @@ CDM-1 coordinates a strict **4-Layer Neuro-Symbolic Control Loop**:
 ```
  ┌─────────────────────────────────────────────────────────────┐
  │ Layer 1: Foundation Model Layer (Optional / Untrusted)      │
- │ • Pluggable: Claude 3.5, GPT-4o, Local Ollama, or Mock      │
+ │ • Groq (openai/gpt-oss-120b by default) or offline Mock     │
  │ • Output: Proposed Action {tool, args, reason}              │
  └──────────────────────────────┬──────────────────────────────┘
                                 │ Proposed Action

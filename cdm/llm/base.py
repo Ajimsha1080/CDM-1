@@ -12,6 +12,15 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger("cdm.llm")
 
+# Groq on-demand prices (USD per million input, output tokens) from console.groq.com/docs/models, read 2026-12-02.
+# Check them there; CDM_LLM_PRICE_PER_MILLION overrides them for the configured model.
+PRICING_PER_MILLION: Dict[str, Tuple[float, float]] = {
+    "openai/gpt-oss-120b": (0.33, 0.71),
+    "openai/gpt-oss-20b": (0.17, 0.36),
+    "qwen/qwen3.8-27b": (0.80, 4.00),  # preview model: Groq may withdraw it at short notice
+    "mock": (0.0, 0.0),
+}
+
 
 class LLMMessage(BaseModel):
     role: str = Field(..., description="'system', 'user', or 'assistant'")
@@ -32,12 +41,11 @@ class LLMResponse(BaseModel):
 
 
 class LLMProviderConfig(BaseModel):
-    provider_type: str = Field(default="anthropic", description="'anthropic', 'openai_compatible', or 'mock'")
-    model_name: str = Field(default="claude-opus-5-5", description="Model identifier")
-    api_key: Optional[str] = Field(default=None, description="API secret key")
-    api_base: Optional[str] = Field(default=None, description="Base URL for local/OpenAI compatible server")
-    max_output_tokens: int = Field(default=16000, description="Output cap per call, including thinking")
-    effort: str = Field(default="medium", description="Anthropic reasoning effort: low, medium, high, xhigh or max")
+    provider_type: str = Field(default="groq", description="'groq' or 'mock'")
+    model_name: str = Field(default="openai/gpt-oss-120b", description="Groq model identifier")
+    api_key: Optional[str] = Field(default=None, description="API secret key (default: GROQ_API_KEY)")
+    api_base: Optional[str] = Field(default=None, description="API address (default: Groq's OpenAI-compatible API)")
+    max_output_tokens: int = Field(default=16000, description="Output cap per call, including reasoning")
     timeout_seconds: float = Field(default=120.0, description="Network timeout in seconds")
     max_retries: int = Field(default=3, description="Maximum retry count for transient rate limits or 5xx errors")
     backoff_factor: float = Field(default=1.5, description="Exponential backoff multiplier")
@@ -76,24 +84,8 @@ class BaseLLMProvider(ABC):
         )
 
     def calculate_cost(self, model_name: str, input_tokens: int, output_tokens: int) -> float:
-        """Estimates cost based on standard pricing tables per 1k tokens."""
-        # Standard pricing per million tokens
-        pricing_per_million = {
-            "claude-fable-5-2": (8.0, 40.0),
-            "claude-opus-5-5": (4.0, 20.0),
-            "claude-opus-5": (5.0, 25.0),
-            "claude-opus-4": (5.0, 25.0),
-            "claude-sonnet-5": (2.0, 10.0),
-            "claude-sonnet-4-6": (3.0, 15.0),
-            "claude-haiku-5-5": (0.1, 0.5),
-            "claude-haiku-4-5": (1.0, 5.0),
-            "claude-3-5-sonnet": (3.0, 15.0),
-            "claude-3-haiku": (0.25, 1.25),
-            "claude-3-opus": (15.0, 75.0),
-            "gpt-4o": (2.5, 10.0),
-            "gpt-4o-mini": (0.15, 0.60),
-            "mock": (0.0, 0.0),
-        }
+        """Estimates cost in USD from per-million-token prices."""
+        pricing_per_million = PRICING_PER_MILLION
         # The operator's own price for the configured model, e.g. from their provider's price list: "input,output"
         override = os.environ.get("CDM_LLM_PRICE_PER_MILLION", "").strip()
         if override:
@@ -104,7 +96,7 @@ class BaseLLMProvider(ABC):
             if in_price < 0 or out_price < 0:
                 raise ValueError("CDM_LLM_PRICE_PER_MILLION prices cannot be negative.")
             return round((input_tokens * in_price + output_tokens * out_price) / 1_000_000.0, 6)
-        # Longest prefix first so "gpt-4o-mini" is not billed as "gpt-4o"
+        # Longest match first, so a name that contains another is billed as itself
         for prefix, (in_price, out_price) in sorted(pricing_per_million.items(), key=lambda kv: -len(kv[0])):
             if prefix in model_name.lower():
                 return round((input_tokens * in_price + output_tokens * out_price) / 1_000_000.0, 6)

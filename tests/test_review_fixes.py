@@ -175,8 +175,14 @@ def test_web_search_without_backend_fails_instead_of_fabricating():
     assert WebRetrievalTool().execute({"query": "anything"}).success is False
 
 
-def test_longest_price_prefix_wins():
-    assert MockLLMProvider().calculate_cost("gpt-4o-mini", 10**6, 0) == 0.15
+def test_longest_price_prefix_wins(monkeypatch):
+    # No two current Groq names overlap, so the rule is checked on a table where one name contains the other
+    import cdm.llm.base as base
+
+    monkeypatch.delenv("CDM_LLM_PRICE_PER_MILLION", raising=False)
+    monkeypatch.setattr(base, "PRICING_PER_MILLION", {"vendor/model": (2.5, 10.0), "vendor/model-mini": (0.15, 0.6)})
+    assert MockLLMProvider().calculate_cost("vendor/model-mini", 10**6, 0) == 0.15
+    assert MockLLMProvider().calculate_cost("vendor/model", 10**6, 0) == 2.5
 
 
 def test_constraint_on_another_candidate_does_not_reject(engine):

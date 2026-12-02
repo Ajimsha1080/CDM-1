@@ -14,7 +14,7 @@
 
 3. **External LLM Dependency for General Language Reasoning**:
    - CDM-1 uses specialized neural networks (`choice_head`, `outcome_head`, `risk_head` on ModernBERT-base) for decision ranking, outcome prediction, and risk calibration.
-   - For unstructured open-domain dialogue or freeform text synthesis, CDM-1 integrates external LLM providers (e.g., Claude 3.5 Sonnet, OpenAI-compatible local vLLM/Ollama endpoints).
+   - For unstructured open-domain dialogue or freeform text synthesis, CDM-1 integrates an external LLM served by Groq (`openai/gpt-oss-120b` by default).
    - In offline environments where no external LLM API or local LLM server is accessible, autonomous plan proposal generation relies on pre-compiled tool schemas and structured cognitive templates.
 
 ---

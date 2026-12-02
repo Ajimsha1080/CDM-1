@@ -199,64 +199,13 @@ def test_bad_decision_mode_is_rejected(tmp_path, monkeypatch):
         _engine(tmp_path)
 
 
-def _provider(monkeypatch, create):
-    from types import SimpleNamespace
-
-    from cdm.llm.anthropic_provider import AnthropicProvider
-    from cdm.llm.base import LLMProviderConfig
-
-    p = AnthropicProvider(LLMProviderConfig(max_retries=1, backoff_factor=0.0))
-    p.client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
-    return p
-
-
-def _reply(stop_reason="end_turn"):
-    from types import SimpleNamespace as N
-    return N(stop_reason=stop_reason, content=[N(type="thinking"), N(type="text", text="hi")], usage=N(input_tokens=3, output_tokens=2))
-
-
-def test_anthropic_request_sends_no_sampling_parameters(monkeypatch):
-    from cdm.llm.base import LLMMessage
-
-    sent = {}
-    p = _provider(monkeypatch, lambda **k: (sent.update(k), _reply())[1])
-    assert p._call_model([LLMMessage(role="system", content="s"), LLMMessage(role="user", content="u")], 0.0) == ("hi", 3, 2)
-    assert not {"temperature", "top_p", "top_k"} & set(sent)
-    assert sent["model"] == "claude-opus-5-5" and sent["system"] == "s"
-
-
-@pytest.mark.parametrize("reason", ["refusal", "max_tokens"])
-def test_anthropic_unusable_responses_raise(monkeypatch, reason):
-    from cdm.llm.base import LLMMessage
-
-    p = _provider(monkeypatch, lambda **k: _reply(reason))
-    with pytest.raises(RuntimeError, match=reason):
-        p._call_model([LLMMessage(role="user", content="u")], 0.0)
-
-
-def test_anthropic_bad_requests_are_not_retried(monkeypatch):
-    import anthropic
-    import httpx
-
-    from cdm.llm.base import LLMMessage
-
-    calls = []
-
-    def create(**k):
-        calls.append(1)
-        req = httpx.Request("POST", "https://example.invalid")
-        raise anthropic.BadRequestError("bad", response=httpx.Response(400, request=req), body=None)
-
-    with pytest.raises(anthropic.BadRequestError):
-        _provider(monkeypatch, create)._call_model([LLMMessage(role="user", content="u")], 0.0)
-    assert len(calls) == 1
-
-
-def test_pricing_for_current_and_unknown_models():
+def test_pricing_for_current_and_unknown_models(monkeypatch):
+    monkeypatch.delenv("CDM_LLM_PRICE_PER_MILLION", raising=False)
     m = MockLLMProvider()
-    assert m.calculate_cost("claude-opus-5-5", 10**6, 0) == 4.0
-    assert m.calculate_cost("claude-opus-5", 10**6, 0) == 5.0
-    assert m.calculate_cost("some-unknown-model", 10**6, 0) >= 15.0
+    assert m.calculate_cost("openai/gpt-oss-120b", 10**6, 10**6) == 0.33 + 0.71
+    assert m.calculate_cost("openai/gpt-oss-20b", 10**6, 0) == 0.17
+    # Unknown models are charged the highest listed price, so cost limits are never under-counted
+    assert m.calculate_cost("some-unknown-model", 10**6, 10**6) == 0.80 + 4.00
 
 
 def test_weights_load_incrementally_and_reject_mismatch(tmp_path):
@@ -310,7 +259,7 @@ def test_labeled_import_validates_rows(tmp_path):
 
 class _Resp:
     def __init__(self, status, content="{}", finish="stop"):
-        self.status_code, self.text = status, "err"
+        self.status_code, self.text, self.headers = status, "err", {}
         self._data = {
             "choices": [{"message": {"content": content}, "finish_reason": finish}],
             "usage": {"prompt_tokens": 5, "completion_tokens": 2},
@@ -320,66 +269,113 @@ class _Resp:
         return self._data
 
 
-def _local(monkeypatch, responses, base="http://localhost:11434/v1"):
-    from cdm.llm import local_provider
+def _groq(monkeypatch, responses, base="https://api.groq.com/openai/v1"):
+    from cdm.llm import groq_provider
     from cdm.llm.base import LLMProviderConfig
 
     sent = []
 
     def post(url, json=None, headers=None, timeout=None):
-        sent.append({**json, "_timeout": timeout})
+        sent.append({**json, "_timeout": timeout, "_url": url})
         r = responses.pop(0)
         if isinstance(r, Exception):
             raise r
         return r
 
     monkeypatch.delenv("CDM_LLM_TIMEOUT", raising=False)
-    monkeypatch.setattr(local_provider.requests, "post", post)
-    cfg = LLMProviderConfig(model_name="qwen2.5:3b", api_base=base, backoff_factor=0.0, max_retries=1)
-    return local_provider.LocalOpenAIProvider(cfg), sent
+    monkeypatch.setattr(groq_provider.requests, "post", post)
+    monkeypatch.setattr(groq_provider.time, "sleep", lambda s: sent.append({"_slept": s}))
+    cfg = LLMProviderConfig(api_key="test-key", api_base=base, backoff_factor=0.0, max_retries=1)
+    return groq_provider.GroqProvider(cfg), sent
 
 
-def test_local_model_is_free_patient_and_schema_constrained(monkeypatch):
-    p, sent = _local(monkeypatch, [_Resp(200, '{"decision": "a", "confidence": 0.7}')])
+def test_groq_answers_are_schema_constrained_and_priced(monkeypatch):
+    p, sent = _groq(monkeypatch, [_Resp(200, '{"decision": "a", "confidence": 0.7}')])
     assert LLMCognition(p).advise("x", {}, ["a"], [], [], [], "t")["decision"] == "a"
     assert sent[0]["response_format"]["type"] == "json_schema"
-    assert sent[0]["_timeout"] == 600.0
-    assert p.get_tenant_usage("t")["cost_usd"] == 0.0
+    assert sent[0]["model"] == "openai/gpt-oss-120b" and sent[0]["_url"].startswith("https://api.groq.com/")
+    assert p.get_tenant_usage("t")["cost_usd"] > 0
 
 
-def test_remote_openai_compatible_server_is_still_priced(monkeypatch):
-    p, _ = _local(monkeypatch, [], base="https://llm.example.com/v1")
-    assert p.calculate_cost("qwen2.5:3b", 10**6, 0) > 0
-
-
-def test_server_without_schema_support_falls_back(monkeypatch):
-    p, sent = _local(monkeypatch, [_Resp(400), _Resp(200, '{"decision": "a", "confidence": 0.7}')])
+def test_model_without_schema_support_falls_back(monkeypatch):
+    p, sent = _groq(monkeypatch, [_Resp(400), _Resp(200, '{"decision": "a", "confidence": 0.7}')])
     assert LLMCognition(p).advise("x", {}, ["a"], [], [], [], "t")["decision"] == "a"
     assert "response_format" not in sent[1]
 
 
-def test_local_timeout_is_not_retried_and_truncation_is_refused(monkeypatch):
+def test_groq_timeout_is_not_retried_and_truncation_is_refused(monkeypatch):
     import requests
 
     from cdm.llm.base import LLMMessage
 
     msg = [LLMMessage(role="user", content="u")]
-    p, sent = _local(monkeypatch, [requests.Timeout()])
+    p, sent = _groq(monkeypatch, [requests.Timeout()])
     with pytest.raises(RuntimeError, match="no answer"):
         p._call_model(msg, 0.0)
     assert len(sent) == 1
-    p, _ = _local(monkeypatch, [_Resp(200, "{", "length")])
+    p, _ = _groq(monkeypatch, [_Resp(200, "{", "length")])
     with pytest.raises(RuntimeError, match="cut off"):
         p._call_model(msg, 0.0)
 
 
-def test_local_provider_needs_a_local_model_name(monkeypatch):
+def test_groq_refusals_raise_and_bad_requests_are_not_retried(monkeypatch):
+    from cdm.llm.base import LLMMessage
+
+    msg = [LLMMessage(role="user", content="u")]
+    refused = _Resp(200, "")
+    refused._data["choices"][0]["message"]["refusal"] = "I cannot help with that."
+    p, _ = _groq(monkeypatch, [refused])
+    with pytest.raises(RuntimeError, match="refused"):
+        p._call_model(msg, 0.0)
+    p, sent = _groq(monkeypatch, [_Resp(401), _Resp(200)])
+    with pytest.raises(RuntimeError, match="rejected"):
+        p._call_model(msg, 0.0)
+    assert len(sent) == 1
+
+
+def test_groq_rate_limits_are_waited_out_as_asked(monkeypatch):
+    from cdm.llm.base import LLMMessage
+
+    limited = _Resp(429)
+    limited.text = "Rate limit reached. Please try again in 3.21s."
+    by_header = _Resp(429)
+    by_header.headers = {"retry-after": "2"}
+    p, sent = _groq(monkeypatch, [limited, by_header, _Resp(200, "ok")])
+    assert p._call_model([LLMMessage(role="user", content="u")], 0.0)[0] == "ok"
+    assert [round(s["_slept"], 2) for s in sent if "_slept" in s] == [3.46, 2.25]
+
+
+def test_groq_gives_up_on_a_long_or_endless_rate_limit(monkeypatch):
+    from cdm.llm.base import LLMMessage
+
+    monkeypatch.setenv("CDM_LLM_RATE_LIMIT_WAITS", "2")
+    endless = []
+    for _ in range(3):
+        r = _Resp(429)
+        r.text = "try again in 0.5s"
+        endless.append(r)
+    p, _ = _groq(monkeypatch, endless)
+    with pytest.raises(RuntimeError, match="rate limit"):
+        p._call_model([LLMMessage(role="user", content="u")], 0.0)
+    too_long = _Resp(429)
+    too_long.text = "Please try again in 5m3s."
+    p, _ = _groq(monkeypatch, [too_long])
+    with pytest.raises(RuntimeError, match="rate limit"):
+        p._call_model([LLMMessage(role="user", content="u")], 0.0)
+
+
+def test_groq_key_is_never_sent_over_plain_http(monkeypatch):
+    with pytest.raises(ValueError, match="https"):
+        _groq(monkeypatch, [], base="http://api.groq.com/openai/v1")
+
+
+def test_unsupported_provider_is_refused(monkeypatch):
     from cdm.llm.factory import get_llm_provider
 
-    monkeypatch.setenv("CDM_LLM_PROVIDER", "local")
-    monkeypatch.delenv("CDM_LLM_MODEL", raising=False)
-    with pytest.raises(ValueError, match="CDM_LLM_MODEL"):
-        get_llm_provider()
+    for name in ("local", "anthropic", "openai_compatible"):
+        monkeypatch.setenv("CDM_LLM_PROVIDER", name)
+        with pytest.raises(ValueError, match="Unsupported LLM provider"):
+            get_llm_provider()
 
 
 @pytest.mark.parametrize("name", ["act_issue_refund", "issue_refund", "ACT_Issue_Refund"])

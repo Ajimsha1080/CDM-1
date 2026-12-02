@@ -28,7 +28,7 @@ This document establishes non-negotiable operational rules for all AI coding age
 ## 2. Architecture Overview
 
 CDM-1 operates as an **LLM + CDM Control Loop**:
-- **Layer 1: Foundation Model Layer** — External LLM (Anthropic API / Claude 3.5 Sonnet) or local SLM. Generates candidate tool calls and action proposals.
+- **Layer 1: Foundation Model Layer** — External LLM served by Groq (`openai/gpt-oss-120b` by default; `GROQ_API_KEY`), or the offline mock in tests. Generates candidate tool calls and action proposals.
 - **Layer 2: CDM Cognitive Engine** — Dual-memory (Episodic + Semantic), perception, world state tracking, context distillation.
 - **Layer 3: Decision & Planning Engine** — Goal management, invariant policy gating, risk scoring, sequential planner, candidate ranking.
 - **Layer 4: Execution & Feedback** — Container-sandboxed shell tool, hardened HTTP client, signed HMAC provenance audit trail, verifiable feedback back into Layer 2.

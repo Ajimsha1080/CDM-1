@@ -6,6 +6,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+- **Groq is the only LLM provider** (`cdm/llm/groq_provider.py`, default model `openai/gpt-oss-120b`, `GROQ_API_KEY`). It waits out rate limits as long as Groq asks, refuses plain-http addresses, and treats refusals and cut-off answers as errors. The offline mock remains for tests.
+
+### Removed
+- The Anthropic provider and the local OpenAI-compatible provider (Ollama, vLLM), and the `anthropic` dependency. Any other `CDM_LLM_PROVIDER` value is now refused instead of silently replaced by the mock.
+
+---
+
 ## [0.1.0] - 2026-11-09 (Alpha Release)
 
 ### Added

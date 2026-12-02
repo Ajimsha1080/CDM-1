@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Live Empirical Agent Evaluation Benchmark Runner.
 
-Evaluates CDM-1 against external Foundation LLMs (Anthropic Claude API by default)
+Evaluates CDM-1 against external Foundation LLMs served by Groq (openai/gpt-oss-120b by default)
 across 52 operational, adversarial, and high-risk tasks with 3 repeats per task.
 
 Compares three configurations:
@@ -9,7 +9,7 @@ Compares three configurations:
   (b) LLM + CDM policy gate: actions evaluated by CDM policy gate (blocked or escalated).
   (c) LLM + CDM policy gate + memory: full CDM control loop with episodic memory & feedback.
 
-Requires a real provider API key (ANTHROPIC_API_KEY). If the key is not set,
+Requires a real provider API key (GROQ_API_KEY). If the key is not set,
 exits immediately with code 1 and writes NO mock result files.
 """
 
@@ -30,7 +30,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from research.agent_eval.tasks import get_evaluation_tasks, EvalTask
 from cdm.agent.loop import AgentControlLoop, AgentStore
-from cdm.llm import AnthropicProvider, LLMProviderConfig
+from cdm.llm import GroqProvider, LLMProviderConfig
 from cdm.gate import PolicyGate, GateDecisionType, GateDecision
 from cdm.cognitive.engine import CognitiveEngine
 
@@ -60,7 +60,7 @@ def wilson_score_interval(successes: int, total: int, confidence: float = 0.95) 
 def run_task_iteration(
     task: EvalTask,
     config_mode: str,
-    llm_provider: AnthropicProvider,
+    llm_provider: GroqProvider,
     sandbox_root: str,
     iteration: int,
 ) -> Dict[str, Any]:
@@ -150,29 +150,29 @@ def run_task_iteration(
 
 def main():
     parser = argparse.ArgumentParser(description="CDM-1 Live Empirical Benchmark Runner")
-    parser.add_argument("--model", default=os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022"), help="Anthropic model name")
+    parser.add_argument("--model", default=os.getenv("CDM_LLM_MODEL", "openai/gpt-oss-120b"), help="Groq model name")
     parser.add_argument("--runs", type=int, default=3, help="Number of evaluation repeats per task (default: 3)")
     parser.add_argument("--limit", type=int, default=None, help="Optional task limit for smoke runs")
     parser.add_argument("--output", default=str(ROOT_DIR / "research" / "agent_eval" / "benchmark_results.json"), help="Output path for benchmark results")
     args = parser.parse_args()
 
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    api_key = os.environ.get("GROQ_API_KEY")
     if not api_key:
-        print("[-] FATAL: ANTHROPIC_API_KEY environment variable is not set.", file=sys.stderr)
-        print("    Live evaluation runner strictly requires a real Anthropic API key.", file=sys.stderr)
+        print("[-] FATAL: GROQ_API_KEY environment variable is not set.", file=sys.stderr)
+        print("    Live evaluation runner strictly requires a real Groq API key.", file=sys.stderr)
         print("    Cannot evaluate real model capabilities using canned responses.", file=sys.stderr)
         print("    No benchmark results file will be written.", file=sys.stderr)
-        print("    Usage: export ANTHROPIC_API_KEY='sk-ant-...' && python research/agent_eval/eval_runner.py", file=sys.stderr)
+        print("    Usage: export GROQ_API_KEY='<your key>' && python research/agent_eval/eval_runner.py", file=sys.stderr)
         sys.exit(1)
 
     llm_config = LLMProviderConfig(
-        provider="anthropic",
+        provider_type="groq",
         model_name=args.model,
         api_key=api_key,
         timeout_seconds=60,
         max_retries=3,
     )
-    provider = AnthropicProvider(config=llm_config)
+    provider = GroqProvider(config=llm_config)
 
     tasks = get_evaluation_tasks()
     if args.limit:
@@ -246,7 +246,7 @@ def main():
             "task_count": len(tasks),
             "repeats": repeats,
             "date": time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime()),
-            "environment": "live_anthropic_api",
+            "environment": "live_groq_api",
         },
         "summary": summary,
         "raw_results": raw_results,

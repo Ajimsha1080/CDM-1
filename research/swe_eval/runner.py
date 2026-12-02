@@ -7,7 +7,7 @@ Executes official SWE-bench Lite benchmarks across four configurations:
 4. llm_tools_gate_memory
 
 Enforces strict provenance and evaluation rules:
-- Verifies ANTHROPIC_API_KEY and Docker availability upfront.
+- Verifies GROQ_API_KEY and Docker availability upfront.
 - Halts and exits with code 1 if prerequisites are absent (zero simulated or fabricated results).
 - Executes evaluations strictly via official `swebench` Docker harness.
 - Records fine-grained per-task audit logs (steps, tokens, cost in USD, wall time, gate blocks, final outcome).
@@ -49,13 +49,13 @@ def check_prerequisites(require_api_key: bool = True, require_docker: bool = Tru
     """
     missing = []
 
-    # 1. Check Anthropic API Key
+    # 1. Check Groq API Key
     if require_api_key:
-        api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        api_key = os.environ.get("GROQ_API_KEY", "").strip()
         if not api_key:
             missing.append(
-                "ANTHROPIC_API_KEY environment variable is NOT set. "
-                "Real SWE-bench evaluations require a valid Anthropic API key to query Claude foundation models."
+                "GROQ_API_KEY environment variable is NOT set. "
+                "Real SWE-bench evaluations require a valid Groq API key to query the foundation model."
             )
 
     # 2. Check Docker Daemon
@@ -320,7 +320,7 @@ def main():
     parser = argparse.ArgumentParser(description="SWE-bench Lite Evaluation Runner for CDM-1")
     parser.add_argument("--limit", type=int, default=10, help="Number of benchmark tasks to run (e.g. 10)")
     parser.add_argument("--runs", type=int, default=1, help="Number of runs per task (default: 1)")
-    parser.add_argument("--model", type=str, default="claude-3-5-sonnet-20241022", help="Model identifier")
+    parser.add_argument("--model", type=str, default="openai/gpt-oss-120b", help="Groq model identifier")
     parser.add_argument(
         "--config",
         type=str,
@@ -351,7 +351,7 @@ def main():
             print(f"   [{idx}] {reason}")
         print("\n CDM-1 Evaluation Policy:")
         print(" - Fabricated, simulated, or hand-written benchmark numbers are strictly forbidden.")
-        print(" - To perform real evaluations, set ANTHROPIC_API_KEY and start Docker Desktop / daemon.")
+        print(" - To perform real evaluations, set GROQ_API_KEY and start Docker Desktop / daemon.")
         print("!" * 70 + "\n")
         sys.exit(1)
 

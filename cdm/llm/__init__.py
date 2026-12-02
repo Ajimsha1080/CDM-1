@@ -1,4 +1,4 @@
-"""Layer 1: Foundation Model Provider Subsystem for CDM-1 Agent Loop."""
+"""Layer 1: Foundation Model Provider Subsystem for CDM-1 Agent Loop (Groq, or the offline mock)."""
 
 from cdm.llm.base import (
     BaseLLMProvider,
@@ -11,8 +11,8 @@ from cdm.llm.validator import (
     validate_and_repair_json,
     LLMValidationError,
 )
-from cdm.llm.anthropic_provider import AnthropicProvider
-from cdm.llm.local_provider import LocalOpenAIProvider, MockLLMProvider
+from cdm.llm.groq_provider import GroqProvider
+from cdm.llm.local_provider import MockLLMProvider
 from cdm.llm.factory import get_llm_provider
 
 __all__ = [
@@ -23,8 +23,7 @@ __all__ = [
     "validate_json_against_schema",
     "validate_and_repair_json",
     "LLMValidationError",
-    "AnthropicProvider",
-    "LocalOpenAIProvider",
+    "GroqProvider",
     "MockLLMProvider",
     "get_llm_provider",
 ]

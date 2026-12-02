@@ -23,7 +23,7 @@ A clear and concise description of what you expected to happen.
 - **CDM Version**: e.g., 0.1.0-alpha
 - **Python Version**: e.g., 3.11.8
 - **OS**: e.g., Ubuntu 22.04 / Windows 11 / macOS Sonoma
-- **LLM Provider**: e.g., Anthropic Claude-3.5-Sonnet / Ollama / Mock
+- **LLM Provider**: e.g., Groq openai/gpt-oss-120b / Mock
 - **Model Checkpoint Present**: Yes / No (deterministic fallback)
 
 ## Minimal Reproducible Code / Logs

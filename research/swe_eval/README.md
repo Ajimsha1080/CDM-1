@@ -22,13 +22,13 @@ The benchmark runner tests four distinct architectural configurations:
 Real evaluation requires containerized environments and foundation model API access. The harness strictly prohibits fabricated or mocked results:
 
 1. **Docker Engine**: A running Docker daemon is mandatory. Repository checkouts and the official SWE-bench evaluation harness run strictly inside isolated containers.
-2. **Anthropic API Key**: `ANTHROPIC_API_KEY` environment variable must be exported.
+2. **Groq API Key**: `GROQ_API_KEY` environment variable must be exported.
 3. **Official Dependencies**:
    ```bash
    pip install swebench datasets
    ```
 
-If either `ANTHROPIC_API_KEY` or `Docker` is missing, the runner halts immediately with exit code 1.
+If either `GROQ_API_KEY` or `Docker` is missing, the runner halts immediately with exit code 1.
 
 ---
 
@@ -36,22 +36,22 @@ If either `ANTHROPIC_API_KEY` or `Docker` is missing, the runner halts immediate
 
 ### 1. Baseline: Direct LLM Patch Generation
 ```bash
-python research/swe_eval/runner.py --limit 10 --config llm_only --model claude-3-5-sonnet-20241022
+python research/swe_eval/runner.py --limit 10 --config llm_only --model openai/gpt-oss-120b
 ```
 
 ### 2. LLM + Sandboxed Engineering Tools
 ```bash
-python research/swe_eval/runner.py --limit 10 --config llm_tools --model claude-3-5-sonnet-20241022
+python research/swe_eval/runner.py --limit 10 --config llm_tools --model openai/gpt-oss-120b
 ```
 
 ### 3. LLM + Tools + CDM Policy Gate
 ```bash
-python research/swe_eval/runner.py --limit 10 --config llm_tools_gate --model claude-3-5-sonnet-20241022
+python research/swe_eval/runner.py --limit 10 --config llm_tools_gate --model openai/gpt-oss-120b
 ```
 
 ### 4. Full CDM-1 Architecture (LLM + Tools + Gate + Episodic Memory)
 ```bash
-python research/swe_eval/runner.py --limit 10 --config llm_tools_gate_memory --model claude-3-5-sonnet-20241022
+python research/swe_eval/runner.py --limit 10 --config llm_tools_gate_memory --model openai/gpt-oss-120b
 ```
 
 ---
@@ -74,7 +74,7 @@ In accordance with CDM-1 release integrity rules:
 
 ## Full 300-Task SWE-bench Lite Cost & Time Projections
 
-Projections based on Claude 3.5 Sonnet pricing ($3.00 / 1M prompt tokens, $15.00 / 1M completion tokens):
+These projections were made for Claude 3.5 Sonnet pricing ($3.00 / 1M prompt tokens, $15.00 / 1M completion tokens), which CDM-1 no longer uses. They are out of date: re-estimate them for the Groq model in use (openai/gpt-oss-120b is listed at $0.33 / 1M input and $0.71 / 1M output tokens on console.groq.com/docs/models).
 
 | Configuration | Avg Tokens / Task | Projected Cost / Task | Total 300-Task Cost | Serial Wall Time |
 | :--- | :---: | :---: | :---: | :---: |

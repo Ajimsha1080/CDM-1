@@ -44,7 +44,7 @@ model-index:
 
 ## System Overview
 
-**CDM-1** is an **LLM + CDM control loop agent product with policy gating and signed audit**. It coordinates foundation language models (Anthropic Claude or local OpenAI-compatible models) with a deterministic policy gate, sandboxed execution tools, ground-truth outcome verification, and persistent cognitive state (episodic memory, world state tracking, and signed audit trails).
+**CDM-1** is an **LLM + CDM control loop agent product with policy gating and signed audit**. It coordinates foundation language models (served by Groq) with a deterministic policy gate, sandboxed execution tools, ground-truth outcome verification, and persistent cognitive state (episodic memory, world state tracking, and signed audit trails).
 
 Unlike unconstrained agent architectures that grant foundation models direct execution privileges, CDM-1 enforces a 4-layer control loop where all model proposals are treated as untrusted input:
 1. **Layer 1 (Foundation Model)**: Proposes structured tool actions `{tool, args, reason}`. Output is strictly validated against schemas with at most one automatic repair call.
@@ -91,7 +91,7 @@ The system was evaluated using the multi-task held-out benchmark suite (`researc
 
 1. **Small Neural Decision Head**: The trainable decision network is relatively small (~9.35M parameters) and serves as an auxiliary scoring signal rather than an autonomous reasoning engine.
 2. **Synthetic Training Data**: The training dataset was synthetically generated for support and refund workflows. Performance on arbitrary real-world enterprise databases may require retraining and domain adaptation.
-3. **External Foundation Model Dependency**: High-level semantic reasoning requires access to an external LLM (e.g. Anthropic Claude via API) or a local LLM runner (vLLM / Ollama).
+3. **External Foundation Model Dependency**: High-level semantic reasoning requires access to an external LLM served by Groq (`GROQ_API_KEY`).
 4. **Single Supported Domain**: The provided tools and benchmark evaluation suite currently cover customer support and refund operations. Other business verticals require authoring domain-specific tool suites and tenant policy rules.
 5. **No Claims of Artificial Consciousness**: The system does not mirror human biology or cognition. All memory and world model constructs are relational database tables and directed relation graphs.
 

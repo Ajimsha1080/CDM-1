@@ -105,7 +105,7 @@ def test_tenant_token_and_cost_accounting():
 def test_llm_provider_factory_fallback():
     """Verify that factory falls back gracefully when API keys are missing."""
     import os
-    os.environ.pop("ANTHROPIC_API_KEY", None)
-    cfg = LLMProviderConfig(provider_type="anthropic", api_key=None)
+    os.environ.pop("GROQ_API_KEY", None)
+    cfg = LLMProviderConfig(provider_type="groq", api_key=None)
     provider = get_llm_provider(cfg)
     assert isinstance(provider, MockLLMProvider)

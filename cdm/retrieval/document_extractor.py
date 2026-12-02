@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import logging
 from pydantic import BaseModel, Field
+from cdm.paths import data_path
 
 logger = logging.getLogger("cdm.retrieval.extractor")
 
@@ -155,8 +156,8 @@ class DocumentExtractor:
 class TenantDocumentManager:
     """Manages persistent document indexing, lifecycle operations, and tenant isolation."""
 
-    def __init__(self, db_path: str = "experiments/cognitive_memory.db"):
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None):
+        db_path = self.db_path = db_path or data_path("cognitive_memory.db")
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         self._lock = threading.Lock()
         self._init_db()

@@ -15,6 +15,10 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
+# Tenants for AI-made cases: never trainable, so invented cases cannot pass for real ones
+SYNTHETIC_TENANT_PREFIX = "synthetic_"
+
+
 class HumanCase(BaseModel):
     case_id: str
     tenant_id: str
@@ -67,6 +71,22 @@ class HumanDecisionStore:
                 );
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS human_case_outcomes (
+                    tenant_id TEXT NOT NULL, case_id TEXT NOT NULL, outcome_json TEXT NOT NULL,
+                    reporter TEXT, recorded_at REAL NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS workflow_policies (
+                    tenant_id TEXT NOT NULL, workflow TEXT NOT NULL, policy_json TEXT NOT NULL,
+                    set_by TEXT NOT NULL, set_at REAL NOT NULL
+                );
+                """
+            )
 
     class _Session:
         def __init__(self, path: str, lock: threading.Lock):
@@ -116,6 +136,7 @@ class HumanDecisionStore:
         proposed_action: str,
         training_allowed: bool,
     ) -> HumanCase:
+        training_allowed = training_allowed and not tenant_id.startswith(SYNTHETIC_TENANT_PREFIX)
         case = HumanCase(
             case_id=f"case_{uuid.uuid4().hex}", tenant_id=tenant_id, workflow=workflow, text=text, details=details,
             assessment=assessment, proposed_action=proposed_action, training_allowed=training_allowed, created_at=time.time(),
@@ -171,14 +192,37 @@ class HumanDecisionStore:
             raise AlreadyDecided(f"Case {case_id} was already decided by {case.reviewer}.")
         return case
 
-    def record_outcome(self, tenant_id: str, case_id: str, outcome: Dict[str, Any]) -> HumanCase:
-        """Stores what really happened after the decision (e.g. paid, reopened)."""
+    def get_policy(self, tenant_id: str, workflow: str) -> Optional[Dict[str, Any]]:
+        """The tenant's latest policy, or None if it never set one."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT policy_json FROM workflow_policies WHERE tenant_id = ? AND workflow = ? ORDER BY rowid DESC LIMIT 1;",
+                (tenant_id, workflow),
+            ).fetchone()
+        return json.loads(row["policy_json"]) if row else None
+
+    def set_policy(self, tenant_id: str, workflow: str, policy: Dict[str, Any], set_by: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO workflow_policies VALUES (?, ?, ?, ?, ?);",
+                (tenant_id, workflow, json.dumps(policy), set_by, time.time()),
+            )
+
+    def record_outcome(
+        self, tenant_id: str, case_id: str, outcome: Dict[str, Any], reporter: Optional[str] = None
+    ) -> HumanCase:
+        """Stores what really happened after the decision (e.g. paid, reopened). Every report is kept."""
         with self._connect() as conn:
             cur = conn.execute(
                 "UPDATE human_cases SET outcome_json = ? WHERE tenant_id = ? AND case_id = ? AND status = 'decided';",
                 (json.dumps(outcome), tenant_id, case_id),
             )
             changed = cur.rowcount == 1
+            if changed:
+                conn.execute(
+                    "INSERT INTO human_case_outcomes VALUES (?, ?, ?, ?, ?);",
+                    (tenant_id, case_id, json.dumps(outcome), reporter, time.time()),
+                )
         case = self.get(tenant_id, case_id)
         if case is None:
             raise KeyError(case_id)
@@ -213,4 +257,7 @@ class HumanDecisionStore:
             params.append(tenant_id)
         with self._connect() as conn:
             rows = conn.execute(query + " ORDER BY decided_at;", params).fetchall()
-        return [c for c in map(self._to_case, rows) if not c.assessment.get("injection_signals")]
+        return [
+            c for c in map(self._to_case, rows)
+            if not c.assessment.get("injection_signals") and not c.tenant_id.startswith(SYNTHETIC_TENANT_PREFIX)
+        ]

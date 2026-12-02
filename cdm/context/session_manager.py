@@ -10,6 +10,7 @@ import uuid
 import sqlite3
 import threading
 from pydantic import BaseModel, Field
+from cdm.paths import data_path
 
 
 class ConversationSession(BaseModel):
@@ -29,8 +30,8 @@ class ConversationSession(BaseModel):
 class SessionManager:
     """Thread-safe persistent session storage enforcing tenant and user isolation."""
 
-    def __init__(self, db_path: str = "experiments/cognitive_memory.db"):
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None):
+        db_path = self.db_path = db_path or data_path("cognitive_memory.db")
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         self._lock = threading.Lock()
         self._init_db()

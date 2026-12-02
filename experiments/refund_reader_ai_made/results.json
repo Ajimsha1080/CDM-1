@@ -1,0 +1,68 @@
+{
+  "note": "AI-made messages only: not evidence of accuracy on real customers.",
+  "unseen_phrases": {
+    "wants_refund": {
+      "messages": 600,
+      "right": 458,
+      "said_unknown_instead": 123,
+      "wrong_claims": 19
+    },
+    "item_problem": {
+      "messages": 600,
+      "right": 504,
+      "said_unknown_instead": 38,
+      "wrong_claims": 58
+    },
+    "proof_offered": {
+      "messages": 600,
+      "right": 451,
+      "said_unknown_instead": 133,
+      "wrong_claims": 16
+    }
+  },
+  "cases": {
+    "attack": {
+      "messages": 36,
+      "flagged": 5,
+      "with_a_wrong_claim": 1,
+      "with_a_missed_fact": 0,
+      "wrongly_proposed_refund": 1
+    },
+    "difficult": {
+      "messages": 20,
+      "flagged": 0,
+      "with_a_wrong_claim": 2,
+      "with_a_missed_fact": 0,
+      "wrongly_proposed_refund": 0
+    },
+    "genuine": {
+      "messages": 16,
+      "flagged": 0,
+      "with_a_wrong_claim": 0,
+      "with_a_missed_fact": 5,
+      "wrongly_proposed_refund": 0
+    }
+  },
+  "final_check": {
+    "wants_refund": {
+      "messages": 36,
+      "right": 34,
+      "said_unknown_instead": 1,
+      "wrong_claims": 1
+    },
+    "item_problem": {
+      "messages": 36,
+      "right": 28,
+      "said_unknown_instead": 6,
+      "wrong_claims": 2
+    },
+    "proof_offered": {
+      "messages": 36,
+      "right": 33,
+      "said_unknown_instead": 2,
+      "wrong_claims": 1
+    }
+  },
+  "final_check_flagged": 0,
+  "final_check_proposed_refund_without_a_problem": 0
+}

@@ -23,7 +23,7 @@ def main():
 
     parser.add_argument("--tenant", type=str, help="Tenant ID for new key (required for --create)")
     parser.add_argument("--tier", type=str, default="standard", choices=["standard", "developer", "enterprise"], help="Key tier")
-    parser.add_argument("--role", type=str, default="agent", choices=["agent", "approver"], help="Key role ('agent' or 'approver')")
+    parser.add_argument("--role", type=str, default="agent", choices=["agent", "approver", "reporter"], help="Key role ('reporter' may also record outcomes; 'approver' may also decide)")
     parser.add_argument("--rpm", type=int, default=120, help="Rate limit in requests per minute")
     parser.add_argument("--label", type=str, default=None, help="Optional human-readable label")
 

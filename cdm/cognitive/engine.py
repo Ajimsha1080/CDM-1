@@ -41,8 +41,9 @@ from cdm.inference.pipeline import CognitiveDecisionModel, DecisionResult
 from cdm.causal.causal_engine import CausalEngine
 from cdm.synthesis.answer_synthesizer import AnswerSynthesizer, ExternalInformationRetriever
 from cdm.synthesis.document_retriever import DocumentKnowledgeRetriever
+from cdm.paths import data_path
 from cdm.cognitive.llm_layer import LLMCognition, MIN_PRIMARY_CONFIDENCE, get_decision_mode
-from cdm.security.prompt_injection import find_injection_signals
+from cdm.security.prompt_injection import CONTENT_PATTERNS, find_injection_signals
 
 logger = logging.getLogger("cdm.cognitive.engine")
 
@@ -67,7 +68,7 @@ class CognitiveEngine:
     def __init__(
         self,
         decision_model: Optional[CognitiveDecisionModel] = None,
-        db_path: str = "experiments/cognitive_memory.db",
+        db_path: Optional[str] = None,
         production_mode: bool = False,
         decision_core: Optional[CognitiveDecisionModel] = None,
         decision_engine: Optional[Any] = None,
@@ -91,6 +92,7 @@ class CognitiveEngine:
         self.context_engine = ContextEngine()
 
         # 3. Persistent Memory Subsystems
+        db_path = db_path or data_path("cognitive_memory.db")
         self.storage = SQLiteMemoryStorage(db_path=db_path)
         self.episodic_memory = EpisodicMemory(storage=self.storage)
         self.semantic_memory = SemanticMemory(storage=self.storage)
@@ -183,7 +185,7 @@ class CognitiveEngine:
     def from_pretrained(
         cls,
         model_name_or_path: str = "experiments/release/cdm-1-general",
-        db_path: str = "experiments/cognitive_memory.db",
+        db_path: Optional[str] = None,
         device: Optional[str] = None,
         local_files_only: bool = True,
         production_mode: bool = False,
@@ -334,6 +336,7 @@ class CognitiveEngine:
         session_id: str = "default_session",
         tenant_id: str = "default_tenant",
         execute_planning: bool = True,
+        candidate_descriptions: Optional[Dict[str, str]] = None,
     ) -> CognitiveEngineResult:
         """Executes the complete coordinated cognitive loop:
         Input -> Perception -> Context -> Memory Retrieval -> World State Update
@@ -371,6 +374,13 @@ class CognitiveEngine:
             injection_signals = (
                 find_injection_signals(text) if self.llm_cognition is not None and task != "agent_control_step" else []
             )
+            # Descriptions come from the caller too; their own action names are legitimate there
+            described = dict(candidate_descriptions or {})
+            if self.llm_cognition is not None and task != "agent_control_step":
+                for description in described.values():
+                    for signal in find_injection_signals(description, CONTENT_PATTERNS):
+                        if signal not in injection_signals:
+                            injection_signals.append(signal)
             if self.llm_cognition is not None and task != "agent_control_step" and not injection_signals:
                 perception.extracted_entities.extend(self.llm_cognition.extract_entities(text, tenant_id))
             perc_duration = (time.perf_counter() - t_perc_start) * 1000.0
@@ -534,6 +544,8 @@ class CognitiveEngine:
                         task=task,
                         candidates=candidate_list,
                         prohibited_actions=effective_prohibitions,
+                        **({"candidate_descriptions": described}
+                           if described and self.decision_engine.accepts_descriptions else {}),
                     )
                 except Exception as e:
                     logger.error(f"Decision engine failure: {e}")
@@ -575,6 +587,7 @@ class CognitiveEngine:
                         candidates=candidate_list,
                         prohibited_actions=effective_prohibitions,
                         tenant_id=tenant_id,
+                        **({"candidate_descriptions": described} if described else {}),
                     )
                 except Exception as e:
                     logger.error(f"Decision core execution failure: {e}")
@@ -697,6 +710,7 @@ class CognitiveEngine:
                     rules=[str(r.get("condition_description", "")) for r in semantic_rules] + user_constraints,
                     memories=[str(c.get("context_text", ""))[:300] for c in episodic_cases],
                     tenant_id=tenant_id,
+                    descriptions=described,
                 )
             if llm_advice:
                 for reason in llm_advice["reasons"]:

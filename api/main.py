@@ -190,10 +190,18 @@ class CognitiveProcessRequest(BaseModel):
     structured_features: Dict[str, Any] = Field(default_factory=dict, description="Tabular attributes.")
     task: str = Field(default="choice", description="Decision task type.")
     candidates: Optional[List[str]] = Field(default=None, max_length=32, description="Candidate actions.")
+    candidate_descriptions: Optional[Dict[str, str]] = Field(
+        default=None, description="Optional 'name: description' text per candidate ID."
+    )
     prohibited_actions: Optional[List[str]] = Field(default=None, description="Prohibited action constraints.")
     goals: Optional[List[str]] = Field(default=None, description="Active task goals.")
     constraints: Optional[List[str]] = Field(default=None, description="Explicit caller constraints.")
     session_id: str = Field(default="default_session", max_length=128, description="Session identifier for multi-turn tracking.")
+
+    @field_validator("candidate_descriptions")
+    @classmethod
+    def validate_candidate_descriptions(cls, v: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]:
+        return _validate_dict_bounds(v, max_entries=32, max_key_len=1024, max_val_len=1024) if v is not None else v
 
     @field_validator("structured_features")
     @classmethod
@@ -835,6 +843,7 @@ def cognitive_process(
             constraints=req.constraints,
             session_id=effective_session_id,
             tenant_id=tenant["tenant_id"],
+            candidate_descriptions=req.candidate_descriptions,
         )
         SESSION_MANAGER.update_session_activity(
             session_id=effective_session_id,
@@ -1000,6 +1009,7 @@ def cognitive_process_stream(
             constraints=req.constraints,
             session_id=effective_session_id,
             tenant_id=tenant["tenant_id"],
+            candidate_descriptions=req.candidate_descriptions,
         )
         SESSION_MANAGER.update_session_activity(
             session_id=effective_session_id,
@@ -1577,6 +1587,27 @@ def reject_agent_run(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
+_REFUND_READER: Dict[str, Any] = {}
+
+
+def get_refund_reader() -> Optional[Any]:
+    """The experimental refund reader, only when CDM_REFUND_READER names its folder. It shares the loaded text encoder."""
+    path = os.environ.get("CDM_REFUND_READER", "").strip()
+    if not path:
+        return None
+    if is_production_env():
+        raise HTTPException(status_code=503, detail="The refund reader is experimental and not allowed in production.")
+    if path not in _REFUND_READER:
+        from cdm.workflows.refund_reader import RefundReader
+
+        encoder = getattr(getattr(runtime_model, "model", None), "language_encoder", None)
+        transformer, tokenizer = getattr(encoder, "transformer", None), getattr(runtime_model, "tokenizer", None)
+        if transformer is None or tokenizer is None:
+            raise HTTPException(status_code=503, detail="The refund reader needs the loaded text encoder.")
+        _REFUND_READER[path] = RefundReader.load(path, transformer, tokenizer)
+    return _REFUND_READER[path]
+
+
 HUMAN_DECISIONS = HumanDecisionStore(MEMORY_DB_PATH)
 app.include_router(
     build_refund_router(
@@ -1584,6 +1615,7 @@ app.include_router(
         store=HUMAN_DECISIONS,
         get_llm=lambda: getattr(runtime_cognitive_engine, "llm_cognition", None),
         record_usage=USAGE_METER.record_request,
+        get_reader=get_refund_reader,
     )
 )
 

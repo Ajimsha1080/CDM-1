@@ -209,6 +209,7 @@ class CDM:
         goals: Optional[List[str]] = None,
         constraints: Optional[List[str]] = None,
         session_id: str = "default_session",
+        candidate_descriptions: Optional[Dict[str, str]] = None,
     ) -> CognitiveEngineResponse:
         """Executes the complete coordinated Cognitive AI Engine pipeline."""
         if self.mode == "local":
@@ -223,6 +224,7 @@ class CDM:
                 goals=goals,
                 constraints=constraints,
                 session_id=session_id,
+                candidate_descriptions=candidate_descriptions,
             )
             plan_dict = res.selected_plan.model_dump() if res.selected_plan else None
             reasoning_data = {
@@ -306,6 +308,8 @@ class CDM:
             "constraints": constraints,
             "session_id": session_id,
         }
+        if candidate_descriptions:
+            payload["candidate_descriptions"] = candidate_descriptions
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"

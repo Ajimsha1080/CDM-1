@@ -39,6 +39,7 @@ from cdm.execution.tools.engineering_tools import (
 )
 from cdm.execution.verifier import OutcomeVerifier, VerificationSpec
 from cdm.execution.audit import AuditTrailManager
+from cdm.paths import data_path
 
 logger = logging.getLogger("cdm.agent.loop")
 
@@ -81,8 +82,8 @@ class AgentRunState(BaseModel):
 class AgentStore:
     """Thread-safe persistent SQLite storage for resumable agent runs."""
 
-    def __init__(self, db_path: str = "experiments/agent_runs.sqlite"):
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None):
+        db_path = self.db_path = db_path or data_path("agent_runs.sqlite")
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         self._lock = threading.Lock()
         self._init_db()

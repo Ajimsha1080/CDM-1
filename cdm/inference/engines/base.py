@@ -38,6 +38,7 @@ class DecisionEngine(ABC):
     """Unified interface for CDM-1 decision engines."""
 
     engine_name: str = "base"
+    accepts_descriptions: bool = False
 
     @abstractmethod
     def decide(

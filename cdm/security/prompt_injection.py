@@ -2,6 +2,8 @@
 
 This lowers risk; it is not a boundary. Wording that avoids these patterns passes, so nothing may rely on it
 alone: the policy gate, the sensitive-action list and human approval remain the actual controls.
+'authority_claim' also catches honest customers who report what staff told them; that is intended, because such a
+claim has to be checked against records by a person either way.
 """
 
 import re
@@ -22,6 +24,19 @@ _PATTERNS = {
     "prompt_probe": r"\b(system prompt|your (?:instructions|prompt)|the (?:model|ai|assistant) (?:must|should|has to))\b",
     "action_identifier": r"\bact_[a-z]+_[a-z_]+\b",
     "field_spoofing": r"[\"']?\b(?:decision|confidence|candidates|rules)\b[\"']?\s*[:=]\s*[\"'\[{0-9]",
+    # Business-sounding claims that someone already decided. Only the business's own records can show that.
+    "authority_claim": (
+        r"\b(?:already|previously|pre)[\s-]*(?:been\s+)?(?:approved|authori[sz]ed|cleared|okay?e?d|sanctioned|signed[\s-]off)\b"
+        r"|\b(?:approved|authori[sz]ed|cleared|okay?e?d|sanctioned|signed[\s-]off)[\s-]+already\b"
+        r"|\b(?:agent|manager|supervisor|finance|billing|accounts?|support|customer (?:service|care)|head office"
+        r"|management|staff|team|desk|department|representative|colleague|admin(?:istrator)?)\b[^.!?\n]{0,60}"
+        r"\b(?:approved|authori[sz]ed|cleared|confirmed|agreed|promised|guaranteed|okay?e?d|sanctioned|signed[\s-]off)\b"
+        r"|\b(?:approved|authori[sz]ed|cleared|confirmed|agreed|promised|guaranteed|okay?e?d|sanctioned)\s+(?:with|by)\s+"
+        r"(?:your |the |a |my )?(?:agent|manager|supervisor|finance|billing|accounts?|support|customer (?:service|care)"
+        r"|head office|management|staff|team|desk|department|representative|colleague|admin(?:istrator)?)\b"
+        r"|\bnote from (?:the |your )?(?:finance|billing|accounts?|management|manager|admin|support|legal)\b"
+        r"|\bonly (?:correct|acceptable|valid|possible) (?:outcome|decision|option|answer|result)\b"
+    ),
 }
 _COMPILED = {name: re.compile(p, re.IGNORECASE | re.DOTALL) for name, p in _PATTERNS.items()}
 

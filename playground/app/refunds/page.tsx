@@ -84,7 +84,9 @@ export default function RefundReviewPage() {
   const decide = (action: string) =>
     run(async () => {
       if (!selected) return;
-      await cdmApi.decideRefundCase(selected.case_id, action, operator.trim(), note.trim(), approverKey.trim());
+      const key = approverKey.trim();
+      setApproverKey(""); // cleared even if the request fails, so it never stays on a shared screen
+      await cdmApi.decideRefundCase(selected.case_id, action, operator.trim(), note.trim(), key);
       setNote("");
       setSelectedId(null);
     });
@@ -198,7 +200,7 @@ export default function RefundReviewPage() {
               <div className="grid md:grid-cols-3 gap-2">
                 {Object.entries(selected.assessment.facts).map(([name, f]) => (
                   <div key={name} className="p-2 rounded-lg border border-[#E8E5DC]">
-                    <div className="text-[#78716C]">{FACT_LABELS[name] || name}</div>
+                    <div className="text-[#78716C]">{FACT_LABELS[name] || name}{f.source === "caller" ? " (stated by caller)" : ""}</div>
                     <strong>{f.answer}</strong>
                     {f.evidence && <div className="italic">“{f.evidence}”</div>}
                   </div>
@@ -226,7 +228,7 @@ export default function RefundReviewPage() {
               ) : (
                 <div className="space-y-3 pt-3 border-t border-[#E8E5DC]">
                   <div className="grid md:grid-cols-3 gap-3">
-                    <label className="space-y-1"><span>Approver key (not saved)</span>
+                    <label className="space-y-1"><span>Approver key (cleared after each decision)</span>
                       <input type="password" autoComplete="off" value={approverKey} onChange={(e) => setApproverKey(e.target.value)} className={field} /></label>
                     <label className="space-y-1"><span>Your name</span>
                       <input value={operator} maxLength={128} onChange={(e) => setOperator(e.target.value)} className={field} /></label>

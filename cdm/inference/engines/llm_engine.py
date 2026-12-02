@@ -4,13 +4,14 @@ from typing import Any, Dict, List, Optional
 
 from cdm.inference.engines.base import DecisionEngine, filter_prohibited_candidates
 from cdm.inference.pipeline import DecisionResult
-from cdm.security.prompt_injection import find_injection_signals
+from cdm.security.prompt_injection import CONTENT_PATTERNS, find_injection_signals
 
 
 class LLMEngine(DecisionEngine):
     """Chooses among permitted candidates; abstains on suspicious text, outage or disagreement between samples."""
 
     engine_name = "llm"
+    accepts_descriptions = True
 
     def __init__(self, llm: Optional[Any] = None, min_confidence: Optional[float] = None):
         from cdm.cognitive.llm_layer import LLMCognition, MIN_PRIMARY_CONFIDENCE
@@ -33,12 +34,15 @@ class LLMEngine(DecisionEngine):
         candidates: Optional[List[str]] = None,
         prohibited_actions: Optional[List[str]] = None,
         tenant_id: str = "default_tenant",
+        candidate_descriptions: Optional[Dict[str, str]] = None,
     ) -> DecisionResult:
         allowed = filter_prohibited_candidates(candidates, prohibited_actions)
         signals = find_injection_signals(text)
+        for description in (candidate_descriptions or {}).values():
+            signals += [s for s in find_injection_signals(description, CONTENT_PATTERNS) if s not in signals]
         advice = None
         if allowed and not signals:
-            advice = self.llm.advise(text, structured_features or {}, allowed, [], [], [], tenant_id)
+            advice = self.llm.advise(text, structured_features or {}, allowed, [], [], [], tenant_id, candidate_descriptions)
         base = {
             "task": task, "calibrated": False, "used_neural_inference": False, "score": None, "neural_score": None,
             "heuristic_score": None, "risk": 0.5, "priority": "MEDIUM", "mode": self.engine_name,

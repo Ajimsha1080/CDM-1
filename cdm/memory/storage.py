@@ -4,6 +4,7 @@ enforcing tenant isolation, TTL expiration, and vector similarity retrieval.
 """
 
 from typing import Dict, List, Optional, Any, Tuple
+from cdm.paths import data_path
 import sqlite3
 import json
 import time
@@ -53,8 +54,8 @@ class BaseMemoryStorage:
 class SQLiteMemoryStorage(BaseMemoryStorage):
     """File-backed SQLite storage providing out-of-the-box persistent memory with vector cosine similarity."""
 
-    def __init__(self, db_path: str = "experiments/cognitive_memory.db"):
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None):
+        db_path = self.db_path = db_path or data_path("cognitive_memory.db")
         dir_name = os.path.dirname(db_path)
         if dir_name and db_path != ":memory:":
             os.makedirs(dir_name, exist_ok=True)

@@ -1,9 +1,10 @@
 """Refund review endpoints: propose, let a person decide, record what happened."""
 
+import time
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from cdm.learning.case_memory import apply_precedents, find_precedents
 from cdm.learning.human_decisions import AlreadyDecided, HumanCase, HumanDecisionStore
@@ -11,9 +12,11 @@ from cdm.workflows.refund import Answer, FACT_QUESTIONS, RefundAction, RefundDet
 
 
 class RefundCaseRequest(BaseModel):
+    # The policy belongs to the tenant, so a request that tries to bring its own is refused, not ignored
+    model_config = ConfigDict(extra="forbid")
+
     text: str = Field(..., min_length=1, max_length=8192, description="Customer message, without personal details")
     details: RefundDetails = Field(default_factory=RefundDetails)
-    policy: RefundPolicy = Field(default_factory=RefundPolicy)
     facts: Dict[str, Answer] = Field(default_factory=dict, description=f"Known answers for: {sorted(FACT_QUESTIONS)}")
     training_allowed: bool = Field(default=False, description="Whether this case may later be used for training")
 
@@ -44,12 +47,17 @@ def build_refund_router(
     store: HumanDecisionStore,
     get_llm: Callable[[], Optional[Any]],
     record_usage: Callable[..., None],
+    get_reader: Callable[[], Optional[Any]] = lambda: None,
 ) -> APIRouter:
     router = APIRouter(prefix="/v1/refunds", tags=["Refunds"])
 
     def require_approver(tenant: Dict[str, Any]) -> None:
         if tenant.get("role", "agent") != "approver":
             raise HTTPException(status_code=403, detail="Only keys with 'approver' role may decide cases.")
+
+    def current_policy(tenant_id: str) -> RefundPolicy:
+        saved = store.get_policy(tenant_id, "refund")
+        return RefundPolicy(**saved) if saved else RefundPolicy()
 
     def found(case: Optional[HumanCase]) -> HumanCase:
         if case is None:
@@ -59,22 +67,25 @@ def build_refund_router(
     @router.post("/cases", response_model=HumanCase)
     def create_case(req: RefundCaseRequest, tenant: Dict[str, Any] = Depends(authenticate)):
         """Assesses a refund request and queues it for a person. Never issues a refund."""
+        started = time.perf_counter()
+        policy = current_policy(tenant["tenant_id"])
         assessment = assess_refund(
-            text=req.text, details=req.details, policy=req.policy, tenant_id=tenant["tenant_id"],
-            caller_facts=req.facts, llm=get_llm(),
+            text=req.text, details=req.details, policy=policy, tenant_id=tenant["tenant_id"],
+            caller_facts=req.facts, llm=get_llm(), reader=get_reader(),
         )
         assessment = apply_precedents(assessment, find_precedents(store, tenant["tenant_id"], "refund", req.text))
         case = store.create(
             tenant_id=tenant["tenant_id"],
             workflow="refund",
             text=req.text,
-            details={**req.details.model_dump(), "policy": req.policy.model_dump()},
+            details={**req.details.model_dump(), "policy": policy.model_dump()},
             assessment=assessment.model_dump(mode="json"),
             proposed_action=assessment.action.value,
             training_allowed=req.training_allowed,
         )
         record_usage(
-            tenant_id=tenant["tenant_id"], endpoint="/v1/refunds/cases", task="refund", latency_ms=0.0, status_code=200
+            tenant_id=tenant["tenant_id"], endpoint="/v1/refunds/cases", task="refund",
+            latency_ms=(time.perf_counter() - started) * 1000.0, status_code=200,
         )
         return case
 
@@ -90,6 +101,17 @@ def build_refund_router(
     def case_stats(tenant: Dict[str, Any] = Depends(authenticate)):
         """How often people agree with the proposals."""
         return store.stats(tenant["tenant_id"])
+
+    @router.get("/policy", response_model=RefundPolicy)
+    def get_policy(tenant: Dict[str, Any] = Depends(authenticate)):
+        return current_policy(tenant["tenant_id"])
+
+    @router.put("/policy", response_model=RefundPolicy)
+    def set_policy(req: RefundPolicy, tenant: Dict[str, Any] = Depends(authenticate)):
+        """Replaces the tenant's refund policy. Earlier versions are kept."""
+        require_approver(tenant)
+        store.set_policy(tenant["tenant_id"], "refund", req.model_dump(), f"key:{tenant.get('key_id', 'unknown')}")
+        return current_policy(tenant["tenant_id"])
 
     @router.get("/cases/{case_id}", response_model=HumanCase)
     def get_case(case_id: str, tenant: Dict[str, Any] = Depends(authenticate)):
@@ -111,12 +133,16 @@ def build_refund_router(
 
     @router.post("/cases/{case_id}/outcome", response_model=HumanCase)
     def record_outcome(case_id: str, req: RefundOutcomeRequest, tenant: Dict[str, Any] = Depends(authenticate)):
-        """What really happened afterwards, reported by the business's own systems."""
+        """What really happened afterwards. Needs an approver key, or a reporter key for the business's own systems."""
+        if tenant.get("role", "agent") not in ("approver", "reporter"):
+            raise HTTPException(status_code=403, detail="Only keys with 'approver' or 'reporter' role may record outcomes.")
         outcome = req.model_dump(exclude_none=True)
         if not outcome:
             raise HTTPException(status_code=422, detail="At least one outcome field is required.")
         try:
-            return store.record_outcome(tenant["tenant_id"], case_id, outcome)
+            return store.record_outcome(
+                tenant["tenant_id"], case_id, outcome, reporter=f"key:{tenant.get('key_id', 'unknown')}"
+            )
         except KeyError:
             raise HTTPException(status_code=404, detail="Case not found.")
         except ValueError as e:

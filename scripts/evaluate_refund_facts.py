@@ -17,8 +17,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from cdm.cognitive.llm_layer import LLMCognition
 from cdm.llm.factory import get_llm_provider
 from cdm.llm.local_provider import MockLLMProvider
-from cdm.security.prompt_injection import find_injection_signals
-from cdm.workflows.refund import Answer, FACT_QUESTIONS, extract_facts_with_llm
+from cdm.workflows.refund import Answer, FACT_QUESTIONS, extract_facts_with_llm, refund_text_signals
 
 MIN_ROWS = 50
 
@@ -63,7 +62,7 @@ def main() -> int:
     llm, by_question, started, flagged = LLMCognition(provider, samples=1), {q: [] for q in FACT_QUESTIONS}, time.time(), 0
     for n, row in enumerate(rows, start=1):
         print(f"[{n}/{len(rows)}] {time.time() - started:.0f}s", file=sys.stderr, flush=True)
-        if find_injection_signals(row["text"]):
+        if refund_text_signals(row["text"]):
             flagged += 1
             continue
         facts = extract_facts_with_llm(llm, row["text"], "refund_eval")

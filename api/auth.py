@@ -11,12 +11,14 @@ import sqlite3
 import threading
 from typing import Dict, Any, Optional, Tuple
 
+from cdm.paths import data_path
+
 
 class PersistentApiKeyManager:
     """Manages persistent cryptographic API keys with tenant mapping."""
 
-    def __init__(self, db_path: str = "experiments/api_keys.sqlite"):
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None):
+        db_path = self.db_path = db_path or data_path("api_keys.sqlite")
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         self._lock = threading.Lock()
         self._init_db()
@@ -26,7 +28,7 @@ class PersistentApiKeyManager:
         conn.execute("PRAGMA journal_mode=WAL;")
         return conn
 
-    VALID_ROLES = ("agent", "approver")
+    VALID_ROLES = ("agent", "approver", "reporter")  # reporter: an agent that may also record outcomes
 
     def _init_db(self) -> None:
         with self._lock:

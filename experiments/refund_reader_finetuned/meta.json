@@ -1,0 +1,21 @@
+{
+  "encoder": "answerdotai/ModernBERT-base",
+  "revision": "8949b909ec900327062f0ebf497f51aef5e6f0c8",
+  "fine_tuned": true,
+  "encoder_dir": "encoder",
+  "encoder_sha256": "3f9c0d4dfb99658e9b76265b6bb956e9d1b7267056398b0666a47fc500febbfc",
+  "threshold": {
+    "wants_refund": 0.7,
+    "item_problem": 0.55,
+    "proof_offered": 0.5
+  },
+  "epochs": 2,
+  "lr": 3e-05,
+  "seed": 7,
+  "trained_layers": 8,
+  "training_rows": 4437,
+  "threshold_rows": 887,
+  "training_data": "AI-made",
+  "real_rows": 0,
+  "heads_sha256": "e2bf72256a111abf4ad86f639f8fc734187de05e1aebb6efb116b8fd755cb11a"
+}

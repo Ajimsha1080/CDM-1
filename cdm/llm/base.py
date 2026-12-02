@@ -5,6 +5,7 @@ and per-tenant token and cost accounting.
 
 from typing import List, Dict, Any, Optional, Union, Type, Tuple
 from abc import ABC, abstractmethod
+import os
 import time
 import logging
 from pydantic import BaseModel, Field
@@ -93,6 +94,16 @@ class BaseLLMProvider(ABC):
             "gpt-4o-mini": (0.15, 0.60),
             "mock": (0.0, 0.0),
         }
+        # The operator's own price for the configured model, e.g. from their provider's price list: "input,output"
+        override = os.environ.get("CDM_LLM_PRICE_PER_MILLION", "").strip()
+        if override:
+            try:
+                in_price, out_price = (float(p) for p in override.split(","))
+            except ValueError:
+                raise ValueError("CDM_LLM_PRICE_PER_MILLION must be 'input,output' prices in USD per million tokens.")
+            if in_price < 0 or out_price < 0:
+                raise ValueError("CDM_LLM_PRICE_PER_MILLION prices cannot be negative.")
+            return round((input_tokens * in_price + output_tokens * out_price) / 1_000_000.0, 6)
         # Longest prefix first so "gpt-4o-mini" is not billed as "gpt-4o"
         for prefix, (in_price, out_price) in sorted(pricing_per_million.items(), key=lambda kv: -len(kv[0])):
             if prefix in model_name.lower():

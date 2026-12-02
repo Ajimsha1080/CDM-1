@@ -35,6 +35,8 @@ class HumanCase(BaseModel):
     note: Optional[str] = None
     decided_at: Optional[float] = None
     outcome: Optional[Dict[str, Any]] = None
+    # The reviewer's own answers to the workflow's questions, the labels real cases provide
+    reviewed_facts: Optional[Dict[str, str]] = None
 
 
 class AlreadyDecided(ValueError):
@@ -71,6 +73,9 @@ class HumanDecisionStore:
                 );
                 """
             )
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(human_cases);")}
+            if "reviewed_facts_json" not in columns:
+                conn.execute("ALTER TABLE human_cases ADD COLUMN reviewed_facts_json TEXT;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS human_case_outcomes (
@@ -123,6 +128,8 @@ class HumanDecisionStore:
         data["assessment"] = json.loads(data.pop("assessment_json"))
         outcome = data.pop("outcome_json")
         data["outcome"] = json.loads(outcome) if outcome else None
+        reviewed = data.pop("reviewed_facts_json", None)
+        data["reviewed_facts"] = json.loads(reviewed) if reviewed else None
         data["training_allowed"] = bool(data["training_allowed"])
         return HumanCase(**data)
 
@@ -172,17 +179,30 @@ class HumanDecisionStore:
         return [self._to_case(r) for r in rows]
 
     def decide(
-        self, tenant_id: str, case_id: str, human_action: str, reviewer: str, note: Optional[str] = None
+        self,
+        tenant_id: str,
+        case_id: str,
+        human_action: str,
+        reviewer: str,
+        note: Optional[str] = None,
+        reviewed_facts: Optional[Dict[str, str]] = None,
     ) -> HumanCase:
+        """Records the final decision and, optionally, the reviewer's answers to the workflow's questions."""
         if not reviewer.strip():
             raise ValueError("A reviewer is required.")
+        if reviewed_facts is not None and not set(reviewed_facts.values()) <= {"yes", "no", "unknown"}:
+            raise ValueError("Reviewed answers must be 'yes', 'no' or 'unknown'.")
         with self._connect() as conn:
             cur = conn.execute(
                 """
-                UPDATE human_cases SET status = 'decided', human_action = ?, reviewer = ?, note = ?, decided_at = ?
+                UPDATE human_cases SET status = 'decided', human_action = ?, reviewer = ?, note = ?, decided_at = ?,
+                    reviewed_facts_json = ?
                 WHERE tenant_id = ? AND case_id = ? AND status = 'pending';
                 """,
-                (human_action, reviewer, note, time.time(), tenant_id, case_id),
+                (
+                    human_action, reviewer, note, time.time(),
+                    json.dumps(reviewed_facts) if reviewed_facts else None, tenant_id, case_id,
+                ),
             )
             changed = cur.rowcount == 1
         case = self.get(tenant_id, case_id)
@@ -234,11 +254,23 @@ class HumanDecisionStore:
         """How often people agreed with the proposal. Escalations are excluded: they propose no answer."""
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT status, proposed_action, human_action FROM human_cases WHERE tenant_id = ?;", (tenant_id,)
+                "SELECT status, proposed_action, human_action, assessment_json, reviewed_facts_json "
+                "FROM human_cases WHERE tenant_id = ?;",
+                (tenant_id,),
             ).fetchall()
         decided = [r for r in rows if r["status"] == "decided"]
         judged = [r for r in decided if r["proposed_action"] != "act_human_review"]
         agreed = sum(r["proposed_action"] == r["human_action"] for r in judged)
+        # Answers the AI read from the message, compared with what the reviewer said. Caller-stated facts are excluded.
+        checked = confirmed = 0
+        for r in decided:
+            if not r["reviewed_facts_json"]:
+                continue
+            reviewed = json.loads(r["reviewed_facts_json"])
+            for name, fact in json.loads(r["assessment_json"]).get("facts", {}).items():
+                if fact.get("source") in ("llm", "reader") and name in reviewed:
+                    checked += 1
+                    confirmed += fact.get("answer") == reviewed[name]
         return {
             "cases": len(rows),
             "pending": len(rows) - len(decided),
@@ -246,6 +278,9 @@ class HumanDecisionStore:
             "proposals_judged": len(judged),
             "agreed": agreed,
             "agreement_rate": round(agreed / len(judged), 4) if judged else None,
+            "ai_facts_checked": checked,
+            "ai_facts_confirmed": confirmed,
+            "ai_fact_accuracy": round(confirmed / checked, 4) if checked else None,
         }
 
     def trainable(self, tenant_id: Optional[str] = None) -> List[HumanCase]:

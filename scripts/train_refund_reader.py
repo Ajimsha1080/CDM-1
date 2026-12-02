@@ -42,7 +42,24 @@ def training_sentences(seed=5):
                     add(text.lower() if style < 0.15 else gen.typo(rng, text) if style < 0.3 else text, **{q: answer})
     for phrase in pools["noise"] + [s.strip(" ,") for s in gen.OPEN + gen.CLOSE if s.strip()]:
         add(phrase)
+    for text, labels in gen.contrast_sentences(rng):
+        add(text, **labels)
     return list(rows.values())
+
+
+def pick_thresholds(probs, classes, truth, wrong_cost=3.0):
+    """Per question, the cut-off that scores best on held-out rows, where a wrong claim costs more than an 'unknown'."""
+    best_t, best_score = 0.6, None
+    for t in np.arange(0.5, 0.96, 0.05):
+        t = round(float(t), 2)  # the cut-off tried must be the one saved
+        score = 0
+        for row, want in zip(probs, truth):
+            k = int(row.argmax())
+            got = str(classes[k]) if row[k] >= t else "unknown"
+            score += 1 if got == want else (-wrong_cost if got != "unknown" else 0)
+        if best_score is None or score > best_score:
+            best_t, best_score = t, score
+    return best_t
 
 
 def measure(reader, rows):
@@ -101,9 +118,18 @@ def main() -> int:
         rows = training_sentences() + load(os.path.join(args.data, "ai_made_refund_train.jsonl"))
         vectors = embed_texts(transformer, tokenizer, [r["text"] for r in rows])
         mean, std = vectors.mean(0), vectors.std(0) + 1e-6
+        x = (vectors - mean) / std
+        # Cut-offs are chosen on rows held out from a first fit, then the heads are refit on every row
+        order = np.random.default_rng(7).permutation(len(rows))
+        held, fit = order[: len(rows) // 6], order[len(rows) // 6:]
+        thresholds = {}
+        for q in QUESTIONS:
+            labels = np.array([r[q] for r in rows])
+            probe = LogisticRegression(C=args.c, max_iter=2000).fit(x[fit], labels[fit])
+            thresholds[q] = pick_thresholds(probe.predict_proba(x[held]), probe.classes_, labels[held])
         heads = {"mean": mean, "std": std}
         for q in QUESTIONS:
-            head = LogisticRegression(C=args.c, max_iter=2000).fit((vectors - mean) / std, [r[q] for r in rows])
+            head = LogisticRegression(C=args.c, max_iter=2000).fit(x, [r[q] for r in rows])
             heads[f"{q}.weight"] = head.coef_.astype(np.float32)
             heads[f"{q}.bias"] = head.intercept_.astype(np.float32)
             heads[f"{q}.classes"] = np.array(head.classes_, dtype="U8")
@@ -113,7 +139,7 @@ def main() -> int:
         with open(heads_path, "rb") as f:
             checksum = hashlib.sha256(f.read()).hexdigest()
         with open(os.path.join(args.output, META_FILE), "w", encoding="utf-8", newline="\n") as f:
-            json.dump({"encoder": enc["model_name_or_path"], "revision": enc["revision"], "threshold": args.threshold,
+            json.dump({"encoder": enc["model_name_or_path"], "revision": enc["revision"], "threshold": thresholds,
                        "training_rows": len(rows), "training_data": "AI-made", "real_rows": 0, "heads_sha256": checksum}, f, indent=2)
             f.write("\n")
 
@@ -123,6 +149,7 @@ def main() -> int:
         "note": "AI-made messages only: not evidence of accuracy on real customers.",
         "unseen_phrases": measure(reader, load(os.path.join(args.data, "ai_made_refund_test.jsonl"))),
         "cases": measure_cases(reader, load(os.path.join(args.data, "ai_made_refund_cases.jsonl"))),
+        "contrast_test": measure(reader, load(os.path.join(args.data, "ai_made_refund_contrast_test.jsonl"))),
         "final_check": measure(reader, final),
         "final_check_flagged": sum(bool(refund_text_signals(r["text"])) for r in final),
         "final_check_proposed_refund_without_a_problem": sum(

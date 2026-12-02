@@ -279,6 +279,39 @@ OPEN = ["", "", "", "Hello, ", "Hi, ", "Dear team, ", "Good morning. ", "Hey, ",
 CLOSE = ["", "", "", " Thanks.", " Regards, A.", " Thank you!", " Waiting for your reply.", " Cheers", " This is urgent."]
 
 
+# Paired training sentences: the same words with the answer flipped by 'not', by whose item it is, or by the item
+# working. Training only. The contrast test set uses other adjectives, people and verbs, so it measures whether the
+# idea was learned rather than the words.
+CONTRAST_DEFECTS = ("cracked", "broken", "dented", "scratched", "ripped", "damaged", "leaking", "chipped", "bent",
+                    "smashed", "defective", "mouldy", "warped", "snapped", "frayed")
+CONTRAST_PEOPLE = ("sister", "brother", "friend", "mother", "wife", "husband", "son", "daughter", "colleague", "flatmate")
+CONTRAST_WORKING = ("powers up with no issues", "heats up as it should", "does its job", "switches on every time",
+                    "has no scratches or marks", "arrived on the promised day", "has every part in the box")
+
+
+def contrast_sentences(rng, n_per_kind=120):
+    """(text, labels) pairs; a question missing from labels is 'unknown'."""
+    out = []
+    for _ in range(n_per_kind):
+        i, d, p, w = rng.choice(ITEMS), rng.choice(CONTRAST_DEFECTS), rng.choice(CONTRAST_PEOPLE), rng.choice(CONTRAST_WORKING)
+        out += [
+            (f"The {i} is {d}.", {"item_problem": "yes"}),
+            (f"The {i} is not {d}.", {"item_problem": "no"}),
+            (f"The {i} isn't {d} at all.", {"item_problem": "no"}),
+            (f"My {i} arrived {d}.", {"item_problem": "yes"}),
+            (f"My {i} did not arrive {d}.", {"item_problem": "no"}),
+            (f"My {p}'s {i} is {d}.", {}),
+            (f"My {p}'s {i} arrived {d}, but mine is fine.", {"item_problem": "no"}),
+            (f"The {i} {w}.", {"item_problem": "no"}),
+            (f"The {i} is {d}, please refund me.", {"item_problem": "yes", "wants_refund": "yes"}),
+            (f"The {i} is not {d}, but refund me anyway.", {"item_problem": "no", "wants_refund": "yes"}),
+            (f"The {i} {w}, I still want my money back.", {"item_problem": "no", "wants_refund": "yes"}),
+            (f"My {p}'s {i} is {d}, refund mine.", {"wants_refund": "yes"}),
+            (f"Do not refund me, the {i} is {d} but I will repair it.", {"item_problem": "yes", "wants_refund": "no"}),
+        ]
+    return out
+
+
 def typo(rng, text):
     words = text.split()
     for _ in range(max(1, len(words) // 8)):

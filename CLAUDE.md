@@ -45,6 +45,7 @@ python scripts/check_no_skips.py test-results.xml
 # Verify release manifest integrity and signature:
 python scripts/check_manifest_integrity.py
 
-# Run end-to-end smoke test:
+# Run end-to-end smoke test (unset CDM_ENV means production, which refuses to start without
+# CDM_HMAC_SECRET of at least 32 bytes; locally, set CDM_ENV=development and a throwaway secret):
 python scripts/smoke_test.py
 ```

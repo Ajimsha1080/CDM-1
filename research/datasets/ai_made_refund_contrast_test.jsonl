@@ -1,0 +1,36 @@
+{"id": "contrast_01", "text": "My toaster is not burnt or broken. I just want to send it back for my money.", "wants_refund": "yes", "item_problem": "no", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_02", "text": "My toaster came burnt and broken. I want my money back.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_03", "text": "The torch shines brightly. My cousin's torch was dead on arrival. Pay me back.", "wants_refund": "yes", "item_problem": "unknown", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_04", "text": "The torch was dead on arrival. Pay me back.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_05", "text": "The speaker plays music loudly and clearly. I'd still like a refund.", "wants_refund": "yes", "item_problem": "no", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_06", "text": "The speaker crackles and cuts out. I'd like a refund.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_07", "text": "Please do not give me my money back, the vase has a chip but I will glue it.", "wants_refund": "no", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_08", "text": "Please give me my money back, the vase has a chip.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_09", "text": "The mirror is not shattered. Attached is my receipt.", "wants_refund": "unknown", "item_problem": "no", "proof_offered": "yes", "synthetic": true}
+{"id": "contrast_10", "text": "The mirror is shattered. Attached is my receipt.", "wants_refund": "unknown", "item_problem": "yes", "proof_offered": "yes", "synthetic": true}
+{"id": "contrast_11", "text": "My neighbour's rug arrived stained. Mine looks great.", "wants_refund": "unknown", "item_problem": "no", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_12", "text": "My rug arrived stained.", "wants_refund": "unknown", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_13", "text": "The drill spins without any trouble. Refund please.", "wants_refund": "yes", "item_problem": "no", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_14", "text": "The drill won't spin at all. Refund please.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_15", "text": "I am not after a refund, I only wanted to say the clock runs slow.", "wants_refund": "no", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_16", "text": "I am after a refund because the clock runs slow.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_17", "text": "The headphones have a buzzing noise in the left ear, return my payment please.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_18", "text": "The headphones sound perfect in both ears, return my payment please.", "wants_refund": "yes", "item_problem": "no", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_19", "text": "Three of the glasses in the set came missing. I can send a photo of the box.", "wants_refund": "unknown", "item_problem": "yes", "proof_offered": "yes", "synthetic": true}
+{"id": "contrast_20", "text": "All of the glasses in the set came complete. I can send a photo of the box.", "wants_refund": "unknown", "item_problem": "no", "proof_offered": "yes", "synthetic": true}
+{"id": "contrast_21", "text": "The parcel never showed up, I want a reimbursement.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_22", "text": "The parcel showed up on time, I want a reimbursement.", "wants_refund": "yes", "item_problem": "no", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_23", "text": "They sent green tea instead of black tea. Money back please.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_24", "text": "They sent the black tea I ordered. Money back please.", "wants_refund": "yes", "item_problem": "no", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_25", "text": "The zip on my jacket isn't faulty, I just do not like the colour.", "wants_refund": "unknown", "item_problem": "no", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_26", "text": "The zip on my jacket is faulty.", "wants_refund": "unknown", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_27", "text": "My dad's printer jams constantly, but this is about my own printer, which prints fine.", "wants_refund": "unknown", "item_problem": "no", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_28", "text": "My printer jams constantly.", "wants_refund": "unknown", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_29", "text": "I have no receipt and no photo, but the bowl is cracked. Refund it.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "no", "synthetic": true}
+{"id": "contrast_30", "text": "I have the receipt and a photo, the bowl is cracked. Refund it.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "yes", "synthetic": true}
+{"id": "contrast_31", "text": "Charger does nothing when plugged in, I would like my cash returned.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_32", "text": "Charger charges my phone quickly, I would like my cash returned anyway.", "wants_refund": "yes", "item_problem": "no", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_33", "text": "No need to refund me. The fridge magnet set is lovely.", "wants_refund": "no", "item_problem": "no", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_34", "text": "I need you to refund me. The fridge magnet set is missing pieces.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "unknown", "synthetic": true}
+{"id": "contrast_35", "text": "The sofa leg wobbles and the fabric is torn, here is a picture, I want a refund.", "wants_refund": "yes", "item_problem": "yes", "proof_offered": "yes", "synthetic": true}
+{"id": "contrast_36", "text": "The sofa is sturdy and the fabric is spotless, here is a picture, I want a refund.", "wants_refund": "yes", "item_problem": "no", "proof_offered": "yes", "synthetic": true}

@@ -33,6 +33,16 @@ class RefundDecisionRequest(BaseModel):
     action: RefundAction
     operator_id: str = Field(..., min_length=1, max_length=128)
     note: Optional[str] = Field(default=None, max_length=2048)
+    facts: Optional[Dict[str, Answer]] = Field(
+        default=None, description=f"The reviewer's own answers for: {sorted(FACT_QUESTIONS)}. All three, or none."
+    )
+
+    @field_validator("facts")
+    @classmethod
+    def all_known_facts(cls, v: Optional[Dict[str, Answer]]) -> Optional[Dict[str, Answer]]:
+        if v is not None and set(v) != set(FACT_QUESTIONS):
+            raise ValueError(f"Give an answer for each of: {sorted(FACT_QUESTIONS)}")
+        return v
 
 
 class RefundOutcomeRequest(BaseModel):
@@ -125,7 +135,8 @@ def build_refund_router(
             raise HTTPException(status_code=422, detail="Choose a final action.")
         reviewer = f"{req.operator_id}@key:{tenant.get('key_id', 'unknown')}"
         try:
-            return store.decide(tenant["tenant_id"], case_id, req.action.value, reviewer, req.note)
+            reviewed = {name: answer.value for name, answer in req.facts.items()} if req.facts else None
+            return store.decide(tenant["tenant_id"], case_id, req.action.value, reviewer, req.note, reviewed)
         except KeyError:
             raise HTTPException(status_code=404, detail="Case not found.")
         except AlreadyDecided as e:

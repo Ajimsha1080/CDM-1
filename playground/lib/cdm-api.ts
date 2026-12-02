@@ -310,8 +310,11 @@ export interface RefundCase {
   human_action?: string | null;
   reviewer?: string | null;
   note?: string | null;
+  reviewed_facts?: Record<string, FactAnswer> | null;
   created_at: number;
 }
+
+export type FactAnswer = "yes" | "no" | "unknown";
 
 export interface RefundStats {
   cases: number;
@@ -320,6 +323,9 @@ export interface RefundStats {
   proposals_judged: number;
   agreed: number;
   agreement_rate: number | null;
+  ai_facts_checked: number;
+  ai_facts_confirmed: number;
+  ai_fact_accuracy: number | null;
 }
 
 // Client Class
@@ -724,11 +730,12 @@ class CDMApiClient {
     action: string,
     operatorId: string,
     note: string,
-    approverKey: string
+    approverKey: string,
+    facts?: Record<string, FactAnswer>
   ): Promise<RefundCase> {
     return this.request<RefundCase>(`/v1/refunds/cases/${encodeURIComponent(caseId)}/decision`, {
       method: "POST",
-      body: JSON.stringify({ action, operator_id: operatorId, note: note || null }),
+      body: JSON.stringify({ action, operator_id: operatorId, note: note || null, facts: facts || null }),
       // Used for this request only and never stored
       headers: approverKey ? { Authorization: `Bearer ${approverKey}` } : {},
     }, true);

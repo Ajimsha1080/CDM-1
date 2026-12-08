@@ -18,7 +18,7 @@ SCHEMA = FeatureSchema.get_default_schema()
     ({"domain": 2}, None),  # an index, as the trained pipeline passes it
     ({"sentiment_score": 0.1, "loan_balance": 900}, None),  # partly known
     ({"domain": "healthcare"}, "domain 'healthcare'"),
-    ({"loan_balance": 900, "days_overdue": 30}, "none of the fields"),
+    ({"loan_balance": 900, "days_overdue": 30}, None),  # unfamiliar fields alone: the text may still fit
     ({"loan_balance": None, "domain": None}, None),
 ])
 def test_out_of_domain_reason(features, expected):
@@ -69,10 +69,10 @@ def test_unknown_domain_abstains_so_a_person_decides(model):
     result = model.decide("Patient asks to move surgery", {"domain": "healthcare"}, task="choice", candidates=["a", "b"])
     assert result.abstain and result.decision == "ABSTAIN" and result.selected_candidate is None
     assert result.data["out_of_domain"] is True and "healthcare" in result.abstention_reason
-    binary = model.decide("Loan question", {"loan_balance": 900}, task="binary")
+    binary = model.decide("Loan question", {"domain": "lending"}, task="binary")
     assert binary.abstain and binary.decision == "YES"  # the raw answer stays visible, marked as not to be used
 
 
 def test_internal_tool_ranking_is_not_blocked(model):
-    result = model.decide("next step", {"loan_balance": 1}, task="agent_control_step", candidates=["a", "b"])
+    result = model.decide("next step", {"domain": "lending"}, task="agent_control_step", candidates=["a", "b"])
     assert not result.abstain and result.decision == "b"

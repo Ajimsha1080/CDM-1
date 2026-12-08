@@ -125,6 +125,23 @@ class FeatureSchema(BaseModel):
             ],
         )
 
+    def out_of_domain_reason(self, values: Dict[str, Any]) -> Optional[str]:
+        """Why the trained model should not judge this input, or None.
+
+        The model learned from the fields and domains in this schema. A named domain outside its vocabulary, or
+        fields none of which it knows, is an input it never saw: its scores would look confident and mean nothing.
+        """
+        given = {k for k, v in values.items() if v is not None}
+        domain = values.get("domain")
+        vocab = next((c.vocabulary for c in self.categorical_features if c.name == "domain"), None)
+        if isinstance(domain, str) and vocab is not None and domain.strip().lower() not in {v.lower() for v in vocab if v != "<unk>"}:
+            known = ", ".join(v for v in vocab if v != "<unk>")
+            return f"the model was not trained on domain '{domain}' (it knows: {known})"
+        known_fields = {f.name for f in self.numeric_features} | {c.name for c in self.categorical_features}
+        if given and not given & known_fields:
+            return f"none of the fields {sorted(given)[:10]} are ones the model was trained on"
+        return None
+
     def get_categorical_cardinalities(self) -> Dict[str, int]:
         return {cat.name: len(cat.vocabulary) for cat in self.categorical_features}
 

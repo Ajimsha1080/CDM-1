@@ -555,6 +555,18 @@ class CognitiveDecisionModel:
                             f"Model uncertainty: decision network abstained (confidence {confidence_val:.3f})."
                         )
 
+        # A domain the network never saw: its scores would look confident and mean nothing, so it steps aside
+        # and rules, memory and a person decide. Internal tool ranking is exempt (it carries no business fields).
+        out_of_domain = self.schema.out_of_domain_reason(features)
+        result_payload["out_of_domain"] = out_of_domain is not None
+        if out_of_domain and task not in RANKING_ONLY_TASKS:
+            result_payload["abstain"] = True
+            result_payload["abstention_reason"] = f"Out of domain: {out_of_domain}."
+            result_payload["calibrated"] = False
+            if task != "binary":
+                result_payload["decision"] = "ABSTAIN"
+                result_payload["selected_candidate"] = None
+
         return DecisionResult(result_payload)
 
     def predict(self, text: str, task: str = "binary", candidates: Optional[List[str]] = None, **kwargs) -> DecisionResult:

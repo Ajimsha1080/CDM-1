@@ -1,0 +1,33 @@
+{
+  "name": "access_request",
+  "title": "Employee system access requests",
+  "description": "An employee asks for access to an internal system. Records come from the HR and identity systems.",
+  "questions": {
+    "names_system": "Does the message name the system the employee wants access to?",
+    "states_business_reason": "Does the message give a work reason for needing the access?",
+    "asks_admin_rights": "Does the message ask for administrator, root or full rights?"
+  },
+  "records": {
+    "employee_active": {"type": "boolean"},
+    "manager_approved": {"type": "boolean"},
+    "system_sensitivity": {"type": "text", "description": "low, medium or high"}
+  },
+  "actions": ["grant_access", "deny_access"],
+  "rules": [
+    {"when": {"record": "employee_active", "op": "==", "value": false}, "action": "deny_access",
+     "reason": "The employee is not active."},
+    {"when": {"fact": "asks_admin_rights", "is": "yes"}, "action": "human_review",
+     "reason": "Administrator rights are always decided by a person."},
+    {"when": {"any": [{"missing": "employee_active"}, {"missing": "manager_approved"}, {"missing": "system_sensitivity"},
+                      {"not": {"fact": "names_system", "is": "yes"}}]},
+     "action": "request_info", "reason": "The system, the employee's status or the manager's approval is not known."},
+    {"when": {"record": "manager_approved", "op": "==", "value": false}, "action": "human_review",
+     "reason": "The manager has not approved this request."},
+    {"when": {"record": "system_sensitivity", "op": "!=", "value": "low"}, "action": "human_review",
+     "reason": "Access to a {record.system_sensitivity}-sensitivity system is decided by a person."},
+    {"when": {"fact": "states_business_reason", "is": "yes"}, "action": "grant_access",
+     "reason": "Active employee, manager approved, low-sensitivity system and a work reason given."}
+  ],
+  "default_action": "request_info",
+  "default_reason": "A work reason is needed."
+}

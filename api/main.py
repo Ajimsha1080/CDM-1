@@ -30,6 +30,8 @@ from cdm.inference.engines import create_decision_engine
 from cdm.learning.human_decisions import HumanDecisionStore
 from api.refunds import build_refund_router
 from api.tenant_llm import build_tenant_llm_router
+from api.workflows import build_workflow_router
+from cdm.workflows.pack_store import PackStore
 from cdm.llm.tenant_llm import TenantLLMStore
 from cdm.cognitive.engine import CognitiveEngine
 from cdm.agent.loop import AgentControlLoop, AgentStore
@@ -1632,6 +1634,24 @@ app.include_router(
     )
 )
 app.include_router(build_tenant_llm_router(authenticate=authenticate_and_rate_limit, store=TENANT_LLMS))
+
+
+def get_case_embedder() -> Optional[Any]:
+    """The loaded text encoder's embedding, for matching past cases by meaning (CDM_SEMANTIC_PRECEDENTS=1)."""
+    embedder = getattr(runtime_cognitive_engine, "memory_embedder", None)
+    return embedder.embed if embedder is not None and getattr(embedder, "use_neural", False) else None
+
+
+app.include_router(
+    build_workflow_router(
+        authenticate=authenticate_and_rate_limit,
+        store=HUMAN_DECISIONS,
+        packs=PackStore(MEMORY_DB_PATH),
+        get_llm=get_tenant_cognition,
+        record_usage=USAGE_METER.record_request,
+        get_embedder=get_case_embedder,
+    )
+)
 
 
 class AgentResumeRequest(BaseModel):

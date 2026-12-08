@@ -1,0 +1,40 @@
+{
+  "name": "loan_hardship",
+  "title": "Loan payment hardship requests",
+  "description": "A borrower asks for more time or a payment plan. The business's own records give the balance, days overdue and earlier plans.",
+  "questions": {
+    "wants_more_time": "Does the borrower ask for more time, a pause, or a payment plan?",
+    "hardship_stated": "Does the borrower describe job loss, illness, a disaster or a similar hardship?",
+    "disputes_debt": "Does the borrower say they do not owe the money or that the amount is wrong?"
+  },
+  "records": {
+    "balance": {"type": "number", "minimum": 0, "description": "Outstanding balance"},
+    "days_overdue": {"type": "integer", "minimum": 0},
+    "plans_last_year": {"type": "integer", "minimum": 0, "description": "Payment plans granted in the last 12 months"}
+  },
+  "policy": {
+    "max_plan_balance": {"type": "number", "minimum": 0, "default": 5000},
+    "max_days_overdue": {"type": "integer", "minimum": 0, "default": 90},
+    "max_plans_per_year": {"type": "integer", "minimum": 0, "default": 1}
+  },
+  "actions": ["offer_payment_plan", "decline_plan", "refer_to_disputes"],
+  "rules": [
+    {"when": {"fact": "disputes_debt", "is": "yes"}, "action": "refer_to_disputes",
+     "reason": "The borrower disputes the debt; a dispute is handled before any plan."},
+    {"when": {"fact": "wants_more_time", "is": "no"}, "action": "human_review",
+     "reason": "The borrower is not asking for more time."},
+    {"when": {"any": [{"missing": "balance"}, {"missing": "days_overdue"}, {"missing": "plans_last_year"},
+                      {"fact": "wants_more_time", "is": "unknown"}]},
+     "action": "request_info", "reason": "Needed before a plan can be proposed."},
+    {"when": {"record": "plans_last_year", "op": ">=", "policy": "max_plans_per_year"}, "action": "decline_plan",
+     "reason": "{record.plans_last_year} plan(s) in the last year; the limit is {policy.max_plans_per_year}."},
+    {"when": {"any": [{"record": "balance", "op": ">", "policy": "max_plan_balance"},
+                      {"record": "days_overdue", "op": ">", "policy": "max_days_overdue"}]},
+     "action": "human_review",
+     "reason": "Balance {record.balance} or {record.days_overdue} days overdue is beyond what the policy settles."},
+    {"when": {"fact": "hardship_stated", "is": "yes"}, "action": "offer_payment_plan",
+     "reason": "Hardship stated, within the balance limit of {policy.max_plan_balance} and the overdue limit."}
+  ],
+  "default_action": "human_review",
+  "default_reason": "No hardship is stated; a person decides."
+}

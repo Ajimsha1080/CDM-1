@@ -169,8 +169,13 @@ class HumanDecisionStore:
             ).fetchone()
         return self._to_case(row) if row else None
 
-    def list(self, tenant_id: str, status: Optional[str] = None, limit: int = 50) -> List[HumanCase]:
+    def list(
+        self, tenant_id: str, status: Optional[str] = None, limit: int = 50, workflow: Optional[str] = None
+    ) -> List[HumanCase]:
         query, params = "SELECT * FROM human_cases WHERE tenant_id = ?", [tenant_id]
+        if workflow:
+            query += " AND workflow = ?"
+            params.append(workflow)
         if status:
             query += " AND status = ?"
             params.append(status)
@@ -250,16 +255,16 @@ class HumanDecisionStore:
             raise ValueError("An outcome can be recorded only after the case is decided.")
         return case
 
-    def stats(self, tenant_id: str) -> Dict[str, Any]:
+    def stats(self, tenant_id: str, workflow: Optional[str] = None) -> Dict[str, Any]:
         """How often people agreed with the proposal. Escalations are excluded: they propose no answer."""
+        query, params = "SELECT status, proposed_action, human_action, assessment_json, reviewed_facts_json "             "FROM human_cases WHERE tenant_id = ?", [tenant_id]
+        if workflow:
+            query += " AND workflow = ?"
+            params.append(workflow)
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT status, proposed_action, human_action, assessment_json, reviewed_facts_json "
-                "FROM human_cases WHERE tenant_id = ?;",
-                (tenant_id,),
-            ).fetchall()
+            rows = conn.execute(query + ";", params).fetchall()
         decided = [r for r in rows if r["status"] == "decided"]
-        judged = [r for r in decided if r["proposed_action"] != "act_human_review"]
+        judged = [r for r in decided if r["proposed_action"] not in ("act_human_review", "human_review")]
         agreed = sum(r["proposed_action"] == r["human_action"] for r in judged)
         # Answers the AI read from the message, compared with what the reviewer said. Caller-stated facts are excluded.
         checked = confirmed = 0

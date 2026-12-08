@@ -32,6 +32,7 @@ from api.refunds import build_refund_router
 from api.tenant_llm import build_tenant_llm_router
 from api.workflows import build_workflow_router
 from cdm.workflows.pack_store import PackStore
+from cdm.learning.general_scorer import ScorerStore
 from cdm.llm.tenant_llm import TenantLLMStore
 from cdm.cognitive.engine import CognitiveEngine
 from cdm.agent.loop import AgentControlLoop, AgentStore
@@ -1656,6 +1657,7 @@ app.include_router(
         get_llm=get_tenant_cognition,
         record_usage=USAGE_METER.record_request,
         get_embedder=get_case_embedder,
+        scorers=ScorerStore(MEMORY_DB_PATH),
     )
 )
 

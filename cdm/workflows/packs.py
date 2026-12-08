@@ -238,6 +238,8 @@ class CaseAssessment(BaseModel):
     expected_outcomes: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     autonomy_level: Optional[int] = None
     pack_version: Optional[int] = None
+    # The general network's scores, shown and measured only: they never change the proposed action
+    neural_shadow: Optional[Dict[str, Any]] = None
 
 
 def text_signals(text: str, question_names: List[str]) -> List[str]:

@@ -13,7 +13,7 @@
    - Performance claims on held-out benchmarks reflect adherence to institutional decision trees and synthetic validation distributions.
 
 3. **Domains Beyond Customer Support**:
-   - Other domains run through tenant-defined domain packs (`/v1/workflows`): rules, policy, memory of past decisions and a person decide. The neural model is trained only on customer-support data. It abstains (`out_of_domain`) when a caller names a domain outside its vocabulary; unfamiliar fields alone do not trigger this, so callers in other domains should pass `domain`. Domain packs do not use the neural model.
+   - Other domains run through tenant-defined domain packs (`/v1/workflows`): rules, policy, memory of past decisions and a person decide. The neural model is trained only on customer-support data. It abstains (`out_of_domain`) when a caller names a domain outside its vocabulary; unfamiliar fields alone do not trigger this, so callers in other domains should pass `domain`. Domain packs do not use the neural model. Instead each workflow can train its own general network on its decided cases (`/v1/workflows/{name}/neural`); it runs in shadow mode only, is shown and measured, and never changes a proposal. With few cases it learns little.
    - Each workflow starts at autonomy level 0 (shadow). Levels are reported only; no workflow acts without a person.
    - Meaning-based matching of past cases (`CDM_SEMANTIC_PRECEDENTS=1`) is opt-in and not yet measured against wording-based matching.
 

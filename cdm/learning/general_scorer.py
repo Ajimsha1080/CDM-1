@@ -1,0 +1,291 @@
+"""A neural network for any domain: it scores how likely a person is to choose each action for a case.
+
+The customer-support network (cdm/inference) reads six fixed support-ticket numbers and picks from fixed actions, so
+it cannot serve a loan or an access request. This network reads everything as text instead: the case message, the
+facts and records of the case, and the name of each action the workflow allows. So one design fits every domain, and
+it learns only from the decisions people really made in that workflow.
+
+It runs in shadow mode: its scores are shown next to the rules' proposal and measured against the person's decision,
+but they never change what is proposed.
+"""
+
+import hashlib
+import json
+import math
+import re
+import sqlite3
+import threading
+import time
+from contextlib import closing
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+import torch
+from safetensors.torch import load as load_tensors
+from safetensors.torch import save as save_tensors
+from torch import nn
+
+TextEncoder = Callable[[str], List[float]]
+
+HASHED_ENCODER = "hashed-words-v1"
+TEXT_ENCODER = "text-encoder"
+HASHED_DIM = 512
+HIDDEN = 64
+MIN_CASES = 30  # decided cases needed before training
+MIN_TEST_CASES = 6  # cases held out (the most recent ones) to measure the trained network
+TEST_SHARE = 0.2
+EPOCHS = 300
+MAX_TEXT = 4000
+
+
+class NotEnoughData(ValueError):
+    """There are too few usable decided cases to train or to measure honestly."""
+
+
+# --- Turning a case into vectors ---------------------------------------------------------------------------------
+
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def hashed_words(text: str, dim: int = HASHED_DIM) -> List[float]:
+    """Words and word pairs hashed into a fixed-size unit vector. Used when no trained text encoder is loaded."""
+    words = _WORD.findall(text.lower().replace("_", " "))
+    vec = [0.0] * dim
+    for token in words + [f"{a} {b}" for a, b in zip(words, words[1:])]:
+        h = int.from_bytes(hashlib.blake2b(token.encode(), digest_size=8).digest(), "big")
+        vec[h % dim] += 1.0 if (h >> 63) & 1 else -1.0
+    norm = math.sqrt(sum(v * v for v in vec))
+    return [v / norm for v in vec] if norm else vec
+
+
+def facts_text(assessment: Dict[str, Any], records: Dict[str, Any]) -> str:
+    """The facts the rules saw and the business's records, as text, so any pack's fields can be read."""
+    parts = [f"{name.replace('_', ' ')}: {fact.get('answer', 'unknown')}" for name, fact in sorted((assessment.get("facts") or {}).items())]
+    parts += [f"{name.replace('_', ' ')}: {value}" for name, value in sorted(records.items()) if value is not None]
+    return "; ".join(parts) or "no facts"
+
+
+def action_text(action: str) -> str:
+    return action.replace("_", " ")
+
+
+class _Net(nn.Module):
+    """Scores (case, action) pairs from the case, facts and action vectors and how they interact."""
+
+    def __init__(self, dim: int, hidden: int = HIDDEN):
+        super().__init__()
+        self.layers = nn.Sequential(nn.Linear(5 * dim, hidden), nn.ReLU(), nn.Dropout(0.1), nn.Linear(hidden, 1))
+
+    def forward(self, case: torch.Tensor, facts: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
+        # case, facts: (batch, dim); actions: (batch, n_actions, dim) -> (batch, n_actions) logits
+        n = actions.shape[1]
+        c, f = case.unsqueeze(1).expand(-1, n, -1), facts.unsqueeze(1).expand(-1, n, -1)
+        return self.layers(torch.cat([c, f, actions, c * actions, f * actions], dim=2)).squeeze(2)
+
+
+# --- Training ----------------------------------------------------------------------------------------------------
+
+def _usable(cases: Sequence[Any]) -> List[Any]:
+    """Decided cases with a real choice: an action among at least two, and no text flagged as a possible attack."""
+    out = []
+    for c in cases:
+        actions = c.details.get("actions") or []
+        if c.status == "decided" and c.human_action in actions and len(actions) >= 2 and not c.assessment.get("injection_signals"):
+            out.append(c)
+    return sorted(out, key=lambda c: c.decided_at or 0.0)
+
+
+class GeneralScorer:
+    """A trained network plus the encoder it was trained with."""
+
+    def __init__(self, net: _Net, encoder_name: str, dim: int, encode: TextEncoder, meta: Optional[Dict[str, Any]] = None):
+        self.net = net.eval()
+        self.encoder_name = encoder_name
+        self.dim = dim
+        self.encode = encode
+        self.meta = meta or {}
+
+    def _vec(self, text: str) -> torch.Tensor:
+        vec = self.encode(text[:MAX_TEXT])
+        if len(vec) != self.dim:
+            raise ValueError(f"The text encoder gives {len(vec)} numbers; this network was trained with {self.dim}.")
+        return torch.tensor(vec, dtype=torch.float32)
+
+    def _inputs(self, text: str, facts: str, actions: List[str]):
+        return (
+            self._vec(text).unsqueeze(0), self._vec(facts).unsqueeze(0),
+            torch.stack([self._vec(action_text(a)) for a in actions]).unsqueeze(0),
+        )
+
+    def score(self, text: str, assessment: Dict[str, Any], records: Dict[str, Any], actions: List[str]) -> Dict[str, float]:
+        """The chance a person picks each action, according to this network. Sums to 1 over the actions."""
+        with torch.no_grad():
+            probs = torch.softmax(self.net(*self._inputs(text, facts_text(assessment, records), actions))[0], dim=0)
+        return {a: round(float(p), 4) for a, p in zip(actions, probs)}
+
+
+def train(cases: Sequence[Any], encode: TextEncoder, encoder_name: str, seed: int = 0) -> Tuple[GeneralScorer, Dict[str, Any]]:
+    """Trains on older decided cases and measures on the most recent ones, which it never saw.
+
+    The measurement compares the network's top action, and the rules' proposal, with what the person chose on the
+    same held-out cases. The returned network is then retrained on every case, so it also learns from the newest.
+    """
+    usable = _usable(cases)
+    if len(usable) < MIN_CASES:
+        raise NotEnoughData(f"Training needs at least {MIN_CASES} decided cases with a choice of actions; there are {len(usable)}.")
+    if len({c.human_action for c in usable}) < 2:
+        raise NotEnoughData("Every decided case has the same action, so there is nothing to tell apart yet.")
+    n_test = max(MIN_TEST_CASES, int(len(usable) * TEST_SHARE))
+    older, recent = usable[:-n_test], usable[-n_test:]
+
+    dim = len(encode("dimension check"))
+    cache: Dict[str, torch.Tensor] = {}
+
+    def vec(text: str) -> torch.Tensor:
+        if text not in cache:
+            cache[text] = torch.tensor(encode(text[:MAX_TEXT]), dtype=torch.float32)
+        return cache[text]
+
+    def batch(group: List[Any]) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Cases stacked together; workflows with fewer actions are padded and the padding masked out."""
+        width = max(len(c.details["actions"]) for c in group)
+        pad = torch.zeros(dim)
+        actions = torch.stack([
+            torch.stack([vec(action_text(a)) for a in c.details["actions"]] + [pad] * (width - len(c.details["actions"])))
+            for c in group
+        ])
+        mask = torch.tensor([[i < len(c.details["actions"]) for i in range(width)] for c in group])
+        return (
+            torch.stack([vec(c.text) for c in group]),
+            torch.stack([vec(facts_text(c.assessment, c.details.get("records") or {})) for c in group]),
+            actions, mask, torch.tensor([c.details["actions"].index(c.human_action) for c in group]),
+        )
+
+    def logits(net: _Net, case_v, facts_v, actions_v, mask) -> torch.Tensor:
+        return net(case_v, facts_v, actions_v).masked_fill(~mask, float("-inf"))
+
+    def fit(train_cases: List[Any]) -> _Net:
+        torch.manual_seed(seed)
+        net = _Net(dim)
+        case_v, facts_v, actions_v, mask, target = batch(train_cases)
+        opt = torch.optim.Adam(net.parameters(), lr=3e-3, weight_decay=1e-3)
+        net.train()
+        for _ in range(EPOCHS):
+            opt.zero_grad()
+            nn.functional.cross_entropy(logits(net, case_v, facts_v, actions_v, mask), target).backward()
+            opt.step()
+        return net.eval()
+
+    started = time.time()
+    held_out = fit(older)
+    case_v, facts_v, actions_v, mask, target = batch(recent)
+    with torch.no_grad():
+        picked = torch.argmax(logits(held_out, case_v, facts_v, actions_v, mask), dim=1)
+    hits = int((picked == target).sum().item())
+    rule_hits = sum(c.proposed_action == c.human_action for c in recent)
+    final = fit(usable)
+    evaluation = {
+        "trained_on": len(older),
+        "tested_on": len(recent),
+        "network_agreement": round(hits / len(recent), 4),
+        "rules_agreement": round(rule_hits / len(recent), 4),
+        "final_model_trained_on": len(usable),
+        "encoder": encoder_name,
+        "seconds": round(time.time() - started, 1),
+    }
+    return GeneralScorer(final, encoder_name, dim, encode, evaluation), evaluation
+
+
+# --- Storing networks per tenant and workflow --------------------------------------------------------------------
+
+class ScorerStore:
+    """Every trained network is kept, versioned; turning the network off adds a version with no weights."""
+
+    def __init__(self, db_path: str):
+        self.db_path = db_path
+        self._lock = threading.Lock()
+        self._loaded: Dict[Tuple[str, str, int], GeneralScorer] = {}
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS workflow_scorers (
+                    tenant_id TEXT NOT NULL, workflow TEXT NOT NULL, version INTEGER NOT NULL,
+                    weights BLOB, encoder TEXT, dim INTEGER, evaluation_json TEXT,
+                    set_by TEXT NOT NULL, set_at REAL NOT NULL,
+                    PRIMARY KEY (tenant_id, workflow, version)
+                )"""
+            )
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _add(self, tenant_id: str, workflow: str, set_by: str, weights=None, encoder=None, dim=None, evaluation=None) -> int:
+        with self._lock, closing(self._connect()) as conn, conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(version), 0) AS v FROM workflow_scorers WHERE tenant_id = ? AND workflow = ?;",
+                (tenant_id, workflow),
+            ).fetchone()
+            version = row["v"] + 1
+            conn.execute(
+                "INSERT INTO workflow_scorers VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                (tenant_id, workflow, version, weights, encoder, dim,
+                 None if evaluation is None else json.dumps(evaluation), set_by, time.time()),
+            )
+        return version
+
+    def save(self, tenant_id: str, workflow: str, scorer: GeneralScorer, set_by: str) -> int:
+        weights = save_tensors({k: v.contiguous() for k, v in scorer.net.state_dict().items()})
+        return self._add(tenant_id, workflow, set_by, weights, scorer.encoder_name, scorer.dim, scorer.meta)
+
+    def turn_off(self, tenant_id: str, workflow: str, set_by: str) -> bool:
+        if self.latest(tenant_id, workflow) is None:
+            return False
+        self._add(tenant_id, workflow, set_by)
+        return True
+
+    def _latest_row(self, tenant_id: str, workflow: str) -> Optional[sqlite3.Row]:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM workflow_scorers WHERE tenant_id = ? AND workflow = ? ORDER BY version DESC LIMIT 1;",
+                (tenant_id, workflow),
+            ).fetchone()
+        return row if row is not None and row["weights"] is not None else None
+
+    def latest(self, tenant_id: str, workflow: str) -> Optional[Dict[str, Any]]:
+        """The network in use, without its weights; None when there is none or it was turned off."""
+        row = self._latest_row(tenant_id, workflow)
+        if row is None:
+            return None
+        return {
+            "version": row["version"], "encoder": row["encoder"], "dim": row["dim"],
+            "evaluation": json.loads(row["evaluation_json"] or "{}"), "set_by": row["set_by"], "set_at": row["set_at"],
+        }
+
+    def load(self, tenant_id: str, workflow: str, encoders: Dict[str, TextEncoder]) -> Tuple[Optional[GeneralScorer], Optional[str]]:
+        """The network in use, ready to score, or the reason it cannot score right now."""
+        row = self._latest_row(tenant_id, workflow)
+        if row is None:
+            return None, None
+        encode = encoders.get(row["encoder"])
+        if encode is None:
+            return None, f"This network was trained with the {row['encoder']} encoder, which is not loaded now."
+        key = (tenant_id, workflow, row["version"])
+        if key not in self._loaded:
+            net = _Net(row["dim"])
+            net.load_state_dict(load_tensors(bytes(row["weights"])))
+            if len(self._loaded) >= 64:
+                self._loaded.pop(next(iter(self._loaded)))
+            self._loaded[key] = GeneralScorer(net, row["encoder"], row["dim"], encode, json.loads(row["evaluation_json"] or "{}"))
+        return self._loaded[key], None
+
+
+def shadow_stats(cases: Sequence[Any]) -> Dict[str, Any]:
+    """How the shadow network did on decided cases it scored, next to the rules on the very same cases."""
+    scored = [c for c in cases if c.status == "decided" and (c.assessment.get("neural_shadow") or {}).get("top_action")]
+    hits = sum(c.assessment["neural_shadow"]["top_action"] == c.human_action for c in scored)
+    rule_hits = sum(c.proposed_action == c.human_action for c in scored)
+    return {
+        "scored_and_decided": len(scored),
+        "network_agreement": round(hits / len(scored), 4) if scored else None,
+        "rules_agreement": round(rule_hits / len(scored), 4) if scored else None,
+    }

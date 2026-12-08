@@ -13,6 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from cdm.learning.autonomy import autonomy
 from cdm.learning.case_memory import find_precedents, semantic_precedents_enabled
+from cdm.learning.general_scorer import (
+    HASHED_ENCODER, TEXT_ENCODER, NotEnoughData, ScorerStore, hashed_words, shadow_stats, train,
+)
 from cdm.learning.human_decisions import AlreadyDecided, HumanCase, HumanDecisionStore
 from cdm.learning.outcomes import expected_outcomes
 from cdm.workflows.llm_check import MAX_EXAMPLES, check_llm
@@ -74,6 +77,7 @@ def build_workflow_router(
     get_llm: Callable[[str], Optional[Any]],
     record_usage: Callable[..., None] = lambda **k: None,
     get_embedder: Callable[[], Optional[Callable[[str], List[float]]]] = lambda: None,
+    scorers: Optional[ScorerStore] = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/v1/workflows", tags=["Workflows"])
     WorkflowName = Path(..., pattern=NAME_PATTERN)
@@ -97,6 +101,27 @@ def build_workflow_router(
         if case is None or case.workflow != name:
             raise HTTPException(status_code=404, detail="Case not found.")
         return case
+
+    def encoders() -> Dict[str, Callable[[str], List[float]]]:
+        found: Dict[str, Callable[[str], List[float]]] = {HASHED_ENCODER: hashed_words}
+        embed = get_embedder()
+        if embed is not None:
+            found[TEXT_ENCODER] = lambda text: list(embed(text))
+        return found
+
+    def shadow_score(tenant_id: str, name: str, text: str, assessment, records, actions) -> Optional[Dict[str, Any]]:
+        """The general network's view of a case, when one is trained. Never changes the proposed action."""
+        if scorers is None:
+            return None
+        scorer, problem = scorers.load(tenant_id, name, encoders())
+        if scorer is None:
+            return {"unavailable": problem} if problem else None
+        scores = scorer.score(text, assessment.model_dump(mode="json"), records, actions)
+        top = max(scores, key=scores.get)
+        return {
+            "model_version": scorers.latest(tenant_id, name)["version"], "scores": scores, "top_action": top,
+            "agrees_with_rules": top == assessment.action, "used_for_decision": False,
+        }
 
     def questions_for(tenant_id: str, name: str) -> Dict[str, str]:
         return dict(FACT_QUESTIONS) if name == REFUND else pack_or_404(tenant_id, name)[1].questions
@@ -182,6 +207,9 @@ def build_workflow_router(
             "expected_outcomes": expected_outcomes(store, tenant_id, name),
             "autonomy_level": level["level"],
             "pack_version": version,
+        })
+        assessment = assessment.model_copy(update={
+            "neural_shadow": shadow_score(tenant_id, name, req.text, assessment, records, pack.final_actions),
         })
         case = store.create(
             tenant_id=tenant_id, workflow=name, text=req.text,
@@ -287,5 +315,52 @@ def build_workflow_router(
         tenant_id = tenant["tenant_id"]
         questions_for(tenant_id, name)
         return autonomy(store.stats(tenant_id, name), packs.latest_llm_check(tenant_id, name), get_llm(tenant_id) is not None)
+
+    # --- The general neural network: trained per workflow, shadow only ------------------------------------------
+
+    def scorers_or_404() -> ScorerStore:
+        if scorers is None:
+            raise HTTPException(status_code=404, detail="The general network is not enabled on this server.")
+        return scorers
+
+    @router.post("/{name}/neural/train")
+    def train_network(name: str = WorkflowName, tenant: Dict[str, Any] = Depends(authenticate)):
+        """Trains this workflow's network on its decided cases whose sender allowed training (training_allowed).
+
+        The most recent cases are held out to measure it, next to the rules on the same cases. From then on it scores
+        each new case in shadow mode: shown and measured, never used to decide.
+        """
+        require(tenant, "approver")
+        store_ = scorers_or_404()
+        tenant_id = tenant["tenant_id"]
+        if name == REFUND:
+            raise HTTPException(status_code=422, detail="Refunds use the built-in customer-support network.")
+        pack_or_404(tenant_id, name)
+        cases = [c for c in store.trainable(tenant_id) if c.workflow == name]
+        found = encoders()
+        encoder_name = TEXT_ENCODER if TEXT_ENCODER in found else HASHED_ENCODER
+        try:
+            scorer, evaluation = train(cases, found[encoder_name], encoder_name)
+        except NotEnoughData as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        version = store_.save(tenant_id, name, scorer, f"key:{tenant.get('key_id', 'unknown')}")
+        return {"version": version, "evaluation": evaluation, "mode": "shadow"}
+
+    @router.get("/{name}/neural")
+    def network_status(name: str = WorkflowName, tenant: Dict[str, Any] = Depends(authenticate)):
+        """The network in use (if any), its measurement at training, and how it did in shadow on decided cases."""
+        store_ = scorers_or_404()
+        tenant_id = tenant["tenant_id"]
+        pack_or_404(tenant_id, name)
+        decided = store.list(tenant_id, status="decided", limit=200, workflow=name)
+        return {"network": store_.latest(tenant_id, name), "mode": "shadow", "shadow": shadow_stats(decided)}
+
+    @router.delete("/{name}/neural")
+    def turn_off_network(name: str = WorkflowName, tenant: Dict[str, Any] = Depends(authenticate)):
+        """Stops shadow scoring for this workflow. Earlier networks are kept."""
+        require(tenant, "approver")
+        if not scorers_or_404().turn_off(tenant["tenant_id"], name, f"key:{tenant.get('key_id', 'unknown')}"):
+            raise HTTPException(status_code=404, detail="This workflow has no network in use.")
+        return {"name": name, "network": None}
 
     return router

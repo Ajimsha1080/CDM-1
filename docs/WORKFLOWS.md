@@ -104,8 +104,31 @@ Levels are reported only (`acts_alone` is always `false`): every case still wait
 (`training_allowed: true`), with the recorded outcome, as a labelled dataset for retraining
 (`scripts/retrain.py` keeps a regression gate and rollback). Cases flagged as possible attacks are never exported.
 
-## The neural model
+## 6. A neural network for your workflow (shadow only)
 
-The trained network knows customer-support data only, and domain packs do not use it. On the decision endpoints,
+Each workflow can train its own network from its decided cases. It reads the message, the facts and records, and the
+name of each action as text, so the same design works in any domain.
+
+```
+POST   /v1/workflows/{name}/neural/train   # approver; uses decided cases sent with training_allowed: true
+GET    /v1/workflows/{name}/neural         # the network in use, its test result, and how it does in shadow
+DELETE /v1/workflows/{name}/neural         # approver; stops shadow scoring (earlier networks are kept)
+```
+
+- Training needs at least 30 decided cases with at least two different actions chosen. Cases flagged as possible
+  attacks are left out.
+- The most recent 20% (at least 6) are held out. The result reports `network_agreement` and `rules_agreement`: how
+  often the network's top action and the rules' proposal matched the person, on those same unseen cases. A rules
+  proposal of `human_review` counts as not matching.
+- After training, every new case carries `assessment.neural_shadow`: a score per action, the top action, and
+  `used_for_decision: false`. **It never changes the proposed action.** `GET .../neural` compares it with the people's
+  decisions on cases decided since.
+- The text encoder is the loaded ModernBERT encoder when the server has one, otherwise hashed words. A network works
+  only with the encoder it was trained with; otherwise the case shows `neural_shadow.unavailable`.
+- With few cases it learns little: on 48 training cases it can miss wording it has never seen.
+
+## The customer-support neural model
+
+The built-in network knows customer-support data only, and domain packs do not use it. On the decision endpoints,
 pass `domain` in `structured_features`: a domain it was not trained on makes it abstain (`out_of_domain: true`), and
 rules, memory and a person decide.

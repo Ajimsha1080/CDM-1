@@ -58,6 +58,7 @@ def build_refund_router(
     get_llm: Callable[[], Optional[Any]],
     record_usage: Callable[..., None],
     get_reader: Callable[[], Optional[Any]] = lambda: None,
+    get_tenant_llm: Optional[Callable[[str], Optional[Any]]] = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/v1/refunds", tags=["Refunds"])
 
@@ -68,6 +69,10 @@ def build_refund_router(
     def current_policy(tenant_id: str) -> RefundPolicy:
         saved = store.get_policy(tenant_id, "refund")
         return RefundPolicy(**saved) if saved else RefundPolicy()
+
+    def llm_for(tenant_id: str) -> Optional[Any]:
+        """The tenant's own LLM if it saved one; otherwise the server's."""
+        return get_tenant_llm(tenant_id) if get_tenant_llm is not None else get_llm()
 
     def found(case: Optional[HumanCase]) -> HumanCase:
         if case is None:
@@ -81,7 +86,7 @@ def build_refund_router(
         policy = current_policy(tenant["tenant_id"])
         assessment = assess_refund(
             text=req.text, details=req.details, policy=policy, tenant_id=tenant["tenant_id"],
-            caller_facts=req.facts, llm=get_llm(), reader=get_reader(),
+            caller_facts=req.facts, llm=llm_for(tenant["tenant_id"]), reader=get_reader(),
         )
         assessment = apply_precedents(assessment, find_precedents(store, tenant["tenant_id"], "refund", req.text))
         case = store.create(

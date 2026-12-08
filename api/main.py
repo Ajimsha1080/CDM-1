@@ -29,6 +29,8 @@ from cdm.inference.pipeline import CognitiveDecisionModel
 from cdm.inference.engines import create_decision_engine
 from cdm.learning.human_decisions import HumanDecisionStore
 from api.refunds import build_refund_router
+from api.tenant_llm import build_tenant_llm_router
+from cdm.llm.tenant_llm import TenantLLMStore
 from cdm.cognitive.engine import CognitiveEngine
 from cdm.agent.loop import AgentControlLoop, AgentStore
 from api.auth import PersistentApiKeyManager
@@ -55,10 +57,12 @@ KEY_DB_PATH = os.environ.get("CDM_KEY_DB", os.path.join(DATA_DIR, "api_keys.sqli
 METER_DB_PATH = os.environ.get("CDM_METER_DB", os.path.join(DATA_DIR, "api_usage_meter.sqlite"))
 MEMORY_DB_PATH = os.environ.get("CDM_MEMORY_DB", os.path.join(DATA_DIR, "cognitive_memory.db"))
 AGENT_DB_PATH = os.environ.get("CDM_AGENT_DB", os.path.join(DATA_DIR, "agent_runs.sqlite"))
+TENANT_LLM_DB_PATH = os.environ.get("CDM_TENANT_LLM_DB", os.path.join(DATA_DIR, "tenant_llm.sqlite"))
 SANDBOX_ROOT = os.environ.get("CDM_SANDBOX_ROOT", os.path.join(DATA_DIR, "sandboxes"))
 
 KEY_MANAGER = PersistentApiKeyManager(db_path=KEY_DB_PATH)
 USAGE_METER = DurableUsageMeter(db_path=METER_DB_PATH)
+TENANT_LLMS = TenantLLMStore(TENANT_LLM_DB_PATH)  # a malformed CDM_SECRETS_KEY stops the server here
 
 SESSION_MANAGER = SessionManager(db_path=MEMORY_DB_PATH)
 DOCUMENT_MANAGER = TenantDocumentManager(db_path=MEMORY_DB_PATH)
@@ -386,7 +390,7 @@ async def lifespan(app: FastAPI):
     validate_sandbox_root(
         SANDBOX_ROOT,
         app_dir=app_root,
-        forbidden_files=[KEY_DB_PATH, METER_DB_PATH, MEMORY_DB_PATH, AGENT_DB_PATH, prov_key_file],
+        forbidden_files=[KEY_DB_PATH, METER_DB_PATH, MEMORY_DB_PATH, AGENT_DB_PATH, TENANT_LLM_DB_PATH, prov_key_file],
     )
 
     is_prod = is_production_env()
@@ -435,6 +439,9 @@ async def lifespan(app: FastAPI):
             sandbox_root=SANDBOX_ROOT,
             isolate_tenants=True,
         )
+        # A tenant that saved its own LLM is served by it, in every layer
+        runtime_cognitive_engine.tenant_llm_resolver = TENANT_LLMS.provider_for
+        runtime_agent_loop.tenant_llm_resolver = TENANT_LLMS.provider_for
         abandoned = runtime_agent_loop.store.fail_abandoned_decisions()
         if abandoned:
             logger.error(f"{abandoned} agent run(s) were interrupted while executing an approved action.")
@@ -1608,6 +1615,11 @@ def get_refund_reader() -> Optional[Any]:
     return _REFUND_READER[path]
 
 
+def get_tenant_cognition(tenant_id: str) -> Optional[Any]:
+    """The LLM layer for this tenant: its own LLM, the server's, or none."""
+    return runtime_cognitive_engine.cognition_for(tenant_id) if runtime_cognitive_engine is not None else None
+
+
 HUMAN_DECISIONS = HumanDecisionStore(MEMORY_DB_PATH)
 app.include_router(
     build_refund_router(
@@ -1616,8 +1628,10 @@ app.include_router(
         get_llm=lambda: getattr(runtime_cognitive_engine, "llm_cognition", None),
         record_usage=USAGE_METER.record_request,
         get_reader=get_refund_reader,
+        get_tenant_llm=get_tenant_cognition,
     )
 )
+app.include_router(build_tenant_llm_router(authenticate=authenticate_and_rate_limit, store=TENANT_LLMS))
 
 
 class AgentResumeRequest(BaseModel):

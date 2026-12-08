@@ -47,6 +47,8 @@ def rate_limit_wait(resp: Any) -> Optional[float]:
 class GroqProvider(BaseLLMProvider):
     """Groq chat completions with schema-constrained output, rate-limit waits and bounded retries."""
 
+    LABEL = "Groq"  # names the service in error messages
+
     def __init__(self, config: Optional[LLMProviderConfig] = None):
         super().__init__(config=config)
         self.api_base = (self.config.api_base or os.environ.get("GROQ_API_BASE") or GROQ_API_BASE).rstrip("/")
@@ -58,6 +60,9 @@ class GroqProvider(BaseLLMProvider):
         # Waiting out rate limits is separate from retrying failures: a free plan may need several waits
         self.max_rate_limit_waits = int(os.environ.get("CDM_LLM_RATE_LIMIT_WAITS", "8"))
         self.max_rate_limit_wait_seconds = float(os.environ.get("CDM_LLM_MAX_RATE_LIMIT_WAIT", "60"))
+
+    def _send(self, url: str, payload: Dict[str, Any], headers: Dict[str, str]) -> Any:
+        return requests.post(url, json=payload, headers=headers, timeout=self.timeout_seconds)
 
     def _call_model(self, messages: List[LLMMessage], temperature: float) -> Tuple[str, int, int]:
         return self._post(messages, temperature, None)
@@ -79,7 +84,7 @@ class GroqProvider(BaseLLMProvider):
         self, messages: List[LLMMessage], temperature: float, response_format: Optional[Dict[str, Any]]
     ) -> Tuple[str, int, int]:
         if not self.api_key:
-            raise RuntimeError("Groq is not configured. Set GROQ_API_KEY or provide api_key in LLMProviderConfig.")
+            raise RuntimeError(f"{self.LABEL} is not configured. Set GROQ_API_KEY or provide api_key in LLMProviderConfig.")
         payload: Dict[str, Any] = {
             "model": self.config.model_name,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
@@ -95,16 +100,14 @@ class GroqProvider(BaseLLMProvider):
         failures = waits = 0
         while True:
             try:
-                resp = requests.post(
-                    f"{self.api_base}/chat/completions", json=payload, headers=headers, timeout=self.timeout_seconds
-                )
+                resp = self._send(f"{self.api_base}/chat/completions", payload, headers)
             except requests.Timeout as err:
                 # Repeating a generation that was too slow only makes it slower
-                raise RuntimeError(f"Groq gave no answer within {self.timeout_seconds:.0f}s.") from err
+                raise RuntimeError(f"{self.LABEL} gave no answer within {self.timeout_seconds:.0f}s.") from err
             except requests.ConnectionError as err:
                 failures += 1
                 if failures > self.config.max_retries:
-                    raise RuntimeError(f"Groq API failed after {failures} attempts: {err}") from err
+                    raise RuntimeError(f"{self.LABEL} API failed after {failures} attempts: {err}") from err
                 time.sleep(self.config.backoff_factor ** (failures - 1))
                 continue
 
@@ -112,22 +115,25 @@ class GroqProvider(BaseLLMProvider):
                 waits += 1
                 wait = rate_limit_wait(resp)
                 if waits > self.max_rate_limit_waits or (wait or 0) > self.max_rate_limit_wait_seconds:
-                    raise RuntimeError(f"Groq rate limit still reached after {waits} wait(s): {resp.text[:300]}")
+                    raise RuntimeError(f"{self.LABEL} rate limit still reached after {waits} wait(s): {resp.text[:300]}")
                 wait = wait if wait is not None else self.config.backoff_factor ** (waits - 1)
-                logger.warning(f"Groq rate limit reached; waiting {wait:.1f}s as asked (wait {waits}).")
+                logger.warning(f"{self.LABEL} rate limit reached; waiting {wait:.1f}s as asked (wait {waits}).")
                 time.sleep(wait + 0.25)
                 continue
+            if 300 <= resp.status_code < 400:
+                # A redirect could lead the API key and the messages somewhere else, so it is never followed
+                raise RuntimeError(f"{self.LABEL} redirected the request (HTTP {resp.status_code}); redirects are not followed.")
             if resp.status_code == 400 and response_format:
                 # Groq words this differently per model; a request that is bad for another reason fails again
                 # on the retry without the format, and is not retried after that
                 raise _UnsupportedRequest(resp.text[:500])
             if 400 <= resp.status_code < 500:
                 # Bad requests cannot succeed on retry
-                raise RuntimeError(f"Groq rejected the request: HTTP {resp.status_code}: {resp.text[:500]}")
+                raise RuntimeError(f"{self.LABEL} rejected the request: HTTP {resp.status_code}: {resp.text[:500]}")
             if resp.status_code >= 500:
                 failures += 1
                 if failures > self.config.max_retries:
-                    raise RuntimeError(f"Groq API failed after {failures} attempts: HTTP {resp.status_code}")
+                    raise RuntimeError(f"{self.LABEL} API failed after {failures} attempts: HTTP {resp.status_code}")
                 time.sleep(self.config.backoff_factor ** (failures - 1))
                 continue
             data = resp.json()
@@ -135,10 +141,10 @@ class GroqProvider(BaseLLMProvider):
 
         choice = data["choices"][0]
         if choice.get("finish_reason") == "length":
-            raise RuntimeError("Groq answer was cut off at the output limit.")
+            raise RuntimeError(f"{self.LABEL} answer was cut off at the output limit.")
         message = choice.get("message") or {}
         if message.get("refusal"):
-            raise RuntimeError(f"Groq model refused to answer: {str(message['refusal'])[:200]}")
+            raise RuntimeError(f"{self.LABEL} model refused to answer: {str(message['refusal'])[:200]}")
         raw_text = message.get("content") or ""
         usage = data.get("usage", {})
         in_tok = usage.get("prompt_tokens", len(json.dumps(payload)) // 4)

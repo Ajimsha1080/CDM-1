@@ -277,6 +277,9 @@ class AgentControlLoop:
         self.isolate_tenants = (sandbox_root is None) if isolate_tenants is None else isolate_tenants
         self.sandbox_root = sandbox_root or get_default_sandbox_root()
         self.llm = llm_provider or get_llm_provider()
+        # Set by the server: a tenant's own LLM (None if it has none). A failure pauses the run; it never falls
+        # back to the server's LLM, so a tenant's data only reaches the LLM it chose.
+        self.tenant_llm_resolver: Optional[Any] = None
         self.cognitive_engine = cognitive_engine or CognitiveEngine()
         self.policy_gate = policy_gate or PolicyGate()
         self.store = store or AgentStore()
@@ -300,6 +303,13 @@ class AgentControlLoop:
             for t_name in tools:
                 if t_name.lower() not in self.policy_gate.tool_registry:
                     self.policy_gate.register_tool(t_name, ToolRiskClass.READ)
+
+    def llm_for(self, tenant_id: str) -> BaseLLMProvider:
+        if self.tenant_llm_resolver is not None:
+            provider = self.tenant_llm_resolver(tenant_id)
+            if provider is not None:
+                return provider
+        return self.llm
 
     def register_tool(self, tool: BaseTool) -> None:
         self.tools[tool.name] = tool
@@ -662,7 +672,9 @@ class AgentControlLoop:
         while attempt <= max_retries:
             attempt += 1
             try:
-                llm_resp = self.llm.complete(messages=current_messages, schema=AgentActionProposal, tenant_id=run.tenant_id)
+                llm_resp = self.llm_for(run.tenant_id).complete(
+                    messages=current_messages, schema=AgentActionProposal, tenant_id=run.tenant_id
+                )
             except Exception as e:
                 # Provider outage: park the run so it can be resumed, keeping any cost already accrued.
                 logger.error(f"Run {run.run_id}: LLM provider failure: {e}")

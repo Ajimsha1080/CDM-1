@@ -3,7 +3,7 @@ Coordinates Perception, Context, Working Memory, World Model, Reasoning, Plannin
 Central Decision Core, and Metacognition with strict tenant isolation and no fake inference fallbacks.
 """
 
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Callable, Dict, List, Optional, Any, Tuple
 import os
 import re
 import time
@@ -159,6 +159,23 @@ class CognitiveEngine:
         # 11. Optional LLM perception and phrasing (None unless explicitly enabled)
         self.llm_cognition: Optional[LLMCognition] = LLMCognition.from_env()
         self.llm_decision_mode = get_decision_mode()
+        # Set by the server: a tenant's own LLM (None if it has none). See cognition_for.
+        self.tenant_llm_resolver: Optional[Callable[[str], Optional[Any]]] = None
+
+    def cognition_for(self, tenant_id: str) -> Optional[LLMCognition]:
+        """The LLM layer for one tenant: its own LLM if it saved one, else the server's (or none).
+
+        A tenant whose own LLM cannot be used gets no LLM at all, never the server's.
+        """
+        if self.tenant_llm_resolver is not None:
+            try:
+                provider = self.tenant_llm_resolver(tenant_id)
+            except Exception as e:
+                logger.warning(f"Tenant {tenant_id}: own LLM unavailable, working without an LLM: {e}")
+                return None
+            if provider is not None:
+                return LLMCognition(provider)
+        return self.llm_cognition
 
     def get_health_status(self) -> Dict[str, Any]:
         """Returns runtime health and model loading status."""
@@ -370,19 +387,20 @@ class CognitiveEngine:
                 text=text,
                 structured_features=struct_feats,
             )
+            llm_cognition = self.cognition_for(tenant_id)
             # Text that appears to address the LLM is never shown to it
             injection_signals = (
-                find_injection_signals(text) if self.llm_cognition is not None and task != "agent_control_step" else []
+                find_injection_signals(text) if llm_cognition is not None and task != "agent_control_step" else []
             )
             # Descriptions come from the caller too; their own action names are legitimate there
             described = dict(candidate_descriptions or {})
-            if self.llm_cognition is not None and task != "agent_control_step":
+            if llm_cognition is not None and task != "agent_control_step":
                 for description in described.values():
                     for signal in find_injection_signals(description, CONTENT_PATTERNS):
                         if signal not in injection_signals:
                             injection_signals.append(signal)
-            if self.llm_cognition is not None and task != "agent_control_step" and not injection_signals:
-                perception.extracted_entities.extend(self.llm_cognition.extract_entities(text, tenant_id))
+            if llm_cognition is not None and task != "agent_control_step" and not injection_signals:
+                perception.extracted_entities.extend(llm_cognition.extract_entities(text, tenant_id))
             perc_duration = (time.perf_counter() - t_perc_start) * 1000.0
             cognitive_trace.append({
                 "stage_name": "Perception",
@@ -697,12 +715,12 @@ class CognitiveEngine:
             # 0. Optional LLM reasoning. It can only choose a permitted candidate; every check below still applies.
             llm_advice = None
             if (
-                self.llm_cognition is not None
+                llm_cognition is not None
                 and self.llm_decision_mode != "off"
                 and task != "agent_control_step"
                 and not injection_signals
             ):
-                llm_advice = self.llm_cognition.advise(
+                llm_advice = llm_cognition.advise(
                     text=text,
                     features=struct_feats,
                     candidates=candidate_list,
@@ -1115,13 +1133,13 @@ class CognitiveEngine:
 
             # Only ordinary answers are rephrased: abstentions, rejections and approvals keep their exact wording
             if (
-                self.llm_cognition is not None
+                llm_cognition is not None
                 and task != "agent_control_step"
                 and not injection_signals
                 and execution_status not in ("abstained", "rejected", "needs_approval")
             ):
                 evidence = [str(p.get("content", "")) for p in (synth_output.retrieved_passages or [])]
-                phrased = self.llm_cognition.phrase_answer(
+                phrased = llm_cognition.phrase_answer(
                     question=text, draft=synth_output.answer, evidence=evidence,
                     decision=proposed_decision, status=execution_status, tenant_id=tenant_id,
                 )
@@ -1199,7 +1217,7 @@ class CognitiveEngine:
                     "model_id": getattr(cdm_result, "model_id", "CDM-1-General"),
                     "model_version": getattr(cdm_result, "model_version", "1.0.0"),
                     "provenance": getattr(cdm_result, "provenance", {}),
-                    "llm_decision_mode": self.llm_decision_mode if self.llm_cognition is not None else "off",
+                    "llm_decision_mode": self.llm_decision_mode if llm_cognition is not None else "off",
                     "llm_advice": llm_advice,
                     "injection_signals": injection_signals,
                 },

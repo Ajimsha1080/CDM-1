@@ -11,13 +11,13 @@
 </p>
 
 <p align="center">
-  <strong>CDM-1</strong> is an open-source <strong>Neuro-Symbolic Cognitive Decision Architecture</strong> engineered for enterprise reliability. CDM-1 provides local inference, deterministic policy gating, multi-step goal planning, action-conditioned outcome simulation, and a <strong>drop-in replacement API for OpenAI and Claude</strong>.
+  <strong>CDM-1</strong> is an open-source <strong>Neuro-Symbolic Cognitive Decision Architecture</strong> engineered for enterprise reliability. CDM-1 is a decision engine for any domain: each business brings its own data, its own rules (as a <strong>domain pack</strong>) and its own LLM, and CDM-1 adds deterministic policy gating, memory of past decisions, measured trust, human approval and a signed audit trail. Its API also speaks the OpenAI and Claude request formats.
 </p>
 
 <p align="center">
   <a href="#-quickstart-60-seconds">Quickstart</a> •
   <a href="#-key-features">Key Features</a> •
-  <a href="#-drop-in-api-compatibility-openai--claude">API Compatibility</a> •
+  <a href="#-api-compatibility-openai--claude-request-formats">API Compatibility</a> •
   <a href="#-system-architecture">Architecture</a> •
   <a href="#-developer-playground-ui">Playground UI</a> •
   <a href="#-benchmarks">Benchmarks</a>
@@ -31,22 +31,26 @@ Enterprises cannot deploy unconstrained LLMs into production environments where 
 
 | Capability | Standard Generative LLM (GPT-4 / Claude) | CDM-1 Cognitive Architecture |
 | :--- | :--- | :--- |
-| **Inference Latency** | 1,000 ms – 5,000 ms (Cloud network overhead) | **Local CPU/GPU execution** (no external network round-trip) |
+| **Who decides** | The model's text output | **Rules, policy and a person decide**; the LLM only reads messages and proposes, and its answers count only with a quote from the message |
 | **Safety & Policy Gating** | Soft linguistic prompts (Bypassable) | **🛡️ Hard Mathematical Logit Masking ($-\infty$)** |
 | **Future Simulation** | Guesswork based on next-token prediction | **🔮 Action-Conditioned Predictive Network** ($P(\text{success})$, $T_{\text{res}}$) |
-| **API Costs** | $1,000 – $10,000+ per million queries | **💰 $0.00** (100% Free & Self-Hosted) |
-| **Data Privacy** | Cloud transmission to external third-party APIs | **🔒 100% On-Premise** (Zero data leaves your VPC) |
+| **LLM Choice & Cost** | One vendor's model and price | **🔑 Bring your own LLM** per tenant (any OpenAI-compatible API, including a model in your own network); the engine itself, rules and memory run on your servers |
+| **Data Privacy** | Every message goes to the vendor | **🔒 A tenant's data goes only to the LLM it chose**; with a model inside your network nothing leaves it. Without an LLM, rules, memory and people still work |
 | **Audit Trails** | Unpredictable, untracked text output | **✍️ Tamper-evident HMAC-SHA256 Cryptographic Signatures** |
-| **Integration** | Proprietary SDKs | **🔌 Drop-in Compatible with OpenAI & Anthropic SDKs** |
+| **Domains** | One prompt per use case | **🧩 Domain packs**: define questions, records, policy, actions and rules as data, no code |
+| **Trust** | Assumed | **📏 Earned**: each workflow starts in shadow mode and moves up only on measured agreement with reviewers |
 
 ---
 
 ## 🚀 Key Features
 
-* **🧠 158M Neural Decision Backbone**: Custom hybrid neural architecture combining ModernBERT-base with tabular MLP feature fusion, continuous risk regressors, and cross-attention candidate scorers (weights are not included in this git repository; download or train separately, or run with deterministic rule fallback in development).
+* **🧩 Domain Packs for Any Domain**: a business defines its own workflow (questions, records, policy, actions, rules) as JSON at `/v1/workflows/{name}`. Every domain gets the same protections: attack-looking messages go to a person, LLM answers need a real quote, and every proposal waits for a person's decision. See [docs/WORKFLOWS.md](docs/WORKFLOWS.md).
+* **🔑 Bring Your Own LLM**: each tenant saves its own OpenAI-compatible model and key (`/v1/tenant/llm`); keys are encrypted at rest, and a tenant's data never falls back to the server's LLM. `POST /v1/workflows/{name}/llm-check` measures that LLM on the tenant's own labelled messages.
+* **📏 Earned Autonomy & Learning from Outcomes**: agreement with reviewers, reviewer-confirmed AI answers and the LLM check decide whether a workflow is in shadow, suggest or auto-eligible mode (reported only: nothing acts alone). Recorded outcomes show what tended to happen after each action, and decided cases export as training data.
+* **🧠 Neural Decision Model (customer support)**: ModernBERT-base (frozen) with a trained ~9M-parameter fusion and decision head, 158M parameters in all, trained on a small, mostly synthetic customer-support set. When a caller names a domain it was not trained on, it steps aside (`out_of_domain`) and rules, memory and a person decide; domain packs do not use it at all. Weights are not in this repository; without them a deterministic rule fallback runs in development.
 * **🛡️ Deterministic Policy Gating**: Hard candidate logit masking and explicit tool/argument policy checks prevent prohibited actions from being selected or executed.
 * **🔮 Action-Conditioned Predictive Simulation**: Simulates future environment states *before* committing an action, estimating resolution time ($T_{\text{res}}$) and success probability ($P(\text{success})$).
-* **🔌 Universal LLM Compatibility Layer**: Native `/v1/chat/completions` (OpenAI & Gemini format) and `/v1/messages` (Claude format) with Server-Sent Events (SSE) streaming.
+* **🔌 OpenAI & Claude Request Formats**: `/v1/chat/completions` and `/v1/messages` with SSE streaming. Answers come from CDM's own pipeline (phrased by the tenant's LLM when one is enabled); it is not a general-purpose chat model.
 * **📚 Enterprise Document Intelligence (RAG)**: Built-in local parser and hybrid vector retriever for `.pdf`, `.docx`, `.txt`, `.md`, and `.csv` files with cryptographic citation tracking.
 * **💾 Multi-Tier Cognitive Memory**: SQLite-backed episodic history, semantic domain rules, procedural standard operating procedures (SOPs), and real-time world state tracking ($S_{t+1} = T(S_t, A_t)$).
 * **👤 Human-in-the-Loop Execution Engine**: Autonomous agent loops automatically pause high-risk actions (e.g. monetary transfers > $500 or production reboots) for managerial sign-off.
@@ -61,7 +65,7 @@ CDM-1 coordinates a strict **4-Layer Neuro-Symbolic Control Loop**:
 ```
  ┌─────────────────────────────────────────────────────────────┐
  │ Layer 1: Foundation Model Layer (Optional / Untrusted)      │
- │ • Groq (openai/gpt-oss-120b by default) or offline Mock     │
+ │ • Tenant's own LLM, else the server's Groq model, or none   │
  │ • Output: Proposed Action {tool, args, reason}              │
  └──────────────────────────────┬──────────────────────────────┘
                                 │ Proposed Action
@@ -125,9 +129,9 @@ Open **[http://localhost:3000](http://localhost:3000)** in your browser!
 
 ---
 
-## 🔌 Drop-In API Compatibility (OpenAI & Claude)
+## 🔌 API Compatibility (OpenAI & Claude Request Formats)
 
-You can use CDM-1 with any existing AI software simply by changing the `base_url`:
+Existing OpenAI or Claude client code can call CDM-1 by changing the `base_url`. The answers come from CDM-1's decision pipeline, not from a general chat model:
 
 ### Use with the Official `openai` Python SDK
 ```python

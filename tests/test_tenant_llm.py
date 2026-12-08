@@ -365,3 +365,22 @@ def test_api_check_reports_success_and_failure(client, monkeypatch):
     _capture(monkeypatch, _Resp(status=401, chunks=[b'{"error": "bad key"}']))
     result = client.post("/v1/tenant/llm/check").json()
     assert result["ok"] is False and "401" in result["error"]
+
+
+def test_server_without_its_own_llm_pauses_runs_of_tenants_without_one(loop, monkeypatch):
+    from cdm.llm.factory import get_llm_provider
+    from cdm.llm.local_provider import NoLLMProvider
+
+    monkeypatch.setenv("CDM_LLM_PROVIDER", "none")
+    server = get_llm_provider()
+    assert isinstance(server, NoLLMProvider)
+    with pytest.raises(RuntimeError, match="PUT /v1/tenant/llm"):
+        server.complete([LLMMessage(role="user", content="hi")])
+    assert LLMCognition.from_env() is None or not isinstance(LLMCognition.from_env().provider, NoLLMProvider)
+    loop.llm = server
+    run = loop.create_run("goal", "task", tenant_id="c")
+    paused = loop.step(run.run_id)
+    assert paused.status == "paused"
+    own = MockLLMProvider()
+    loop.tenant_llm_resolver = _resolver({"c": own})
+    assert loop.llm_for("c") is own

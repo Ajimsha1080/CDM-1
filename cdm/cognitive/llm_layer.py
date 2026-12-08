@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, WithJsonSchema
 from cdm.cognitive.state import EntityMention
 from cdm.llm.base import BaseLLMProvider, LLMMessage
 from cdm.llm.factory import get_llm_provider
-from cdm.llm.local_provider import MockLLMProvider
+from cdm.llm.local_provider import MockLLMProvider, NoLLMProvider
 
 logger = logging.getLogger("cdm.cognitive.llm")
 
@@ -83,7 +83,7 @@ class LLMCognition:
         if os.environ.get("CDM_LLM_COGNITION", "").strip().lower() not in ("1", "true", "yes"):
             return None
         provider = get_llm_provider()
-        if isinstance(provider, MockLLMProvider):
+        if isinstance(provider, (MockLLMProvider, NoLLMProvider)):
             logger.warning("CDM_LLM_COGNITION is set but no real LLM provider is configured; LLM layer stays off.")
             return None
         return cls(provider)

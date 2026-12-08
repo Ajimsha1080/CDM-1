@@ -1,4 +1,4 @@
-"""Factory for selecting and instantiating Layer 1 Foundation Model Providers: Groq, or the offline mock."""
+"""Factory for the server's own Layer 1 LLM: Groq, the offline mock, or none (every tenant brings its own)."""
 
 import logging
 import os
@@ -6,11 +6,11 @@ from typing import Optional
 
 from cdm.llm.base import BaseLLMProvider, LLMProviderConfig
 from cdm.llm.groq_provider import GroqProvider
-from cdm.llm.local_provider import MockLLMProvider
+from cdm.llm.local_provider import MockLLMProvider, NoLLMProvider
 
 logger = logging.getLogger("cdm.llm")
 
-PROVIDERS = ("groq", "mock")
+PROVIDERS = ("groq", "mock", "none")
 
 
 def get_llm_provider(config: Optional[LLMProviderConfig] = None) -> BaseLLMProvider:
@@ -27,6 +27,8 @@ def get_llm_provider(config: Optional[LLMProviderConfig] = None) -> BaseLLMProvi
 
     if provider_type == "mock":
         return MockLLMProvider(cfg)
+    if provider_type == "none":
+        return NoLLMProvider(cfg)
 
     if not (cfg.api_key or os.environ.get("GROQ_API_KEY")):
         if os.environ.get("CDM_REQUIRE_REAL_LLM", "").strip().lower() in ("1", "true", "yes"):

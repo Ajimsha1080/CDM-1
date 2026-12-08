@@ -12,9 +12,14 @@
    - The **8 held-out test scenarios** are derived from institutional guidelines (Emergency Severity Index triage, OFAC/FinCEN compliance) and represent guideline-derived benchmarks rather than live production telemetry.
    - Performance claims on held-out benchmarks reflect adherence to institutional decision trees and synthetic validation distributions.
 
-3. **External LLM Dependency for General Language Reasoning**:
+3. **Domains Beyond Customer Support**:
+   - Other domains run through tenant-defined domain packs (`/v1/workflows`): rules, policy, memory of past decisions and a person decide. The neural model is trained only on customer-support data. It abstains (`out_of_domain`) when a caller names a domain outside its vocabulary; unfamiliar fields alone do not trigger this, so callers in other domains should pass `domain`. Domain packs do not use the neural model.
+   - Each workflow starts at autonomy level 0 (shadow). Levels are reported only; no workflow acts without a person.
+   - Meaning-based matching of past cases (`CDM_SEMANTIC_PRECEDENTS=1`) is opt-in and not yet measured against wording-based matching.
+
+4. **External LLM Dependency for General Language Reasoning**:
    - CDM-1 uses specialized neural networks (`choice_head`, `outcome_head`, `risk_head` on ModernBERT-base) for decision ranking, outcome prediction, and risk calibration.
-   - For unstructured open-domain dialogue or freeform text synthesis, CDM-1 integrates an external LLM served by Groq (`openai/gpt-oss-120b` by default).
+   - For unstructured open-domain dialogue or freeform text synthesis, CDM-1 uses the tenant's own OpenAI-compatible LLM, or the server's Groq model (`openai/gpt-oss-120b` by default). How well an LLM reads a domain's messages is measured per tenant with `POST /v1/workflows/{name}/llm-check`.
    - In offline environments where no external LLM API or local LLM server is accessible, autonomous plan proposal generation relies on pre-compiled tool schemas and structured cognitive templates.
 
 ---

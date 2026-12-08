@@ -28,7 +28,8 @@ This document establishes non-negotiable operational rules for all AI coding age
 ## 2. Architecture Overview
 
 CDM-1 operates as an **LLM + CDM Control Loop**:
-- **Layer 1: Foundation Model Layer** — External LLM served by Groq (`openai/gpt-oss-120b` by default; `GROQ_API_KEY`), or the offline mock in tests. Generates candidate tool calls and action proposals.
+- **Layer 1: Foundation Model Layer** — Each tenant's own OpenAI-compatible LLM (`/v1/tenant/llm`, keys encrypted under `CDM_SECRETS_KEY`); otherwise the server's Groq model (`openai/gpt-oss-120b` by default; `GROQ_API_KEY`), none (`CDM_LLM_PROVIDER=none`), or the offline mock in tests. A tenant with its own LLM never falls back to the server's. Generates candidate tool calls and action proposals.
+- **Domain packs** — `cdm/workflows/packs.py`: tenants define workflows as data (`/v1/workflows`); refunds stay the built-in workflow (`/v1/refunds`).
 - **Layer 2: CDM Cognitive Engine** — Dual-memory (Episodic + Semantic), perception, world state tracking, context distillation.
 - **Layer 3: Decision & Planning Engine** — Goal management, invariant policy gating, risk scoring, sequential planner, candidate ranking.
 - **Layer 4: Execution & Feedback** — Container-sandboxed shell tool, hardened HTTP client, signed HMAC provenance audit trail, verifiable feedback back into Layer 2.

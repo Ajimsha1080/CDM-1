@@ -21,6 +21,10 @@ services:
       - CDM_LLM_PROVIDER=${CDM_LLM_PROVIDER:-groq}
       - CDM_LLM_MODEL=${CDM_LLM_MODEL:-openai/gpt-oss-120b}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
+      # Refuse to start on the scripted mock. With CDM_LLM_PROVIDER=none every tenant brings its own LLM.
+      - CDM_REQUIRE_REAL_LLM=${CDM_REQUIRE_REAL_LLM:-1}
+      - CDM_SECRETS_KEY=${CDM_SECRETS_KEY:-}
+      - CDM_TENANT_LLM_DB=/data/tenant_llm.sqlite
       - PORT=8000
     volumes:
       - cdm_data:/data

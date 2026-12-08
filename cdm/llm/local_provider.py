@@ -42,3 +42,18 @@ class MockLLMProvider(BaseLLMProvider):
         in_tok = sum(len(m.content) for m in messages) // 4
         out_tok = len(text) // 4
         return text, in_tok, out_tok
+
+
+class NoLLMProvider(BaseLLMProvider):
+    """The server has no LLM of its own (CDM_LLM_PROVIDER=none): tenants bring theirs with PUT /v1/tenant/llm.
+
+    Any call fails with a clear message, so an agent run pauses instead of acting on scripted answers.
+    """
+
+    def __init__(self, config: Optional[LLMProviderConfig] = None):
+        super().__init__(config=config or LLMProviderConfig(provider_type="none", model_name="none"))
+
+    def _call_model(self, messages: List[LLMMessage], temperature: float) -> Tuple[str, int, int]:
+        raise RuntimeError(
+            "This server has no LLM of its own and this tenant has not saved one. Save one with PUT /v1/tenant/llm."
+        )

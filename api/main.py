@@ -441,6 +441,12 @@ async def lifespan(app: FastAPI):
             sandbox_root=SANDBOX_ROOT,
             isolate_tenants=True,
         )
+        if is_prod and server_llm_kind() == "mock":
+            logger.error(
+                "The server LLM is the scripted MOCK: agent runs of tenants without their own LLM follow scripted "
+                "answers. Set GROQ_API_KEY, or CDM_LLM_PROVIDER=none if every tenant brings its own LLM, "
+                "and CDM_REQUIRE_REAL_LLM=1 to refuse to start instead."
+            )
         # A tenant that saved its own LLM is served by it, in every layer
         runtime_cognitive_engine.tenant_llm_resolver = TENANT_LLMS.provider_for
         runtime_agent_loop.tenant_llm_resolver = TENANT_LLMS.provider_for
@@ -2086,7 +2092,24 @@ def get_diagnostics(tenant: Dict[str, str] = Depends(authenticate_and_rate_limit
         "environment": {
             "is_production": is_prod,
         },
+        "llm": {
+            "server_llm": server_llm_kind(),
+            "tenant_has_own_llm": TENANT_LLMS.get(tenant["tenant_id"]) is not None,
+            "tenant_keys_can_be_stored": TENANT_LLMS.can_store_keys,
+        },
     }
+
+
+def server_llm_kind() -> str:
+    """'groq', 'none' (tenants bring their own) or 'mock' (scripted answers: never for real use)."""
+    from cdm.llm.groq_provider import GroqProvider
+    from cdm.llm.local_provider import MockLLMProvider, NoLLMProvider
+
+    llm = getattr(runtime_agent_loop, "llm", None)
+    for kind, cls in (("mock", MockLLMProvider), ("none", NoLLMProvider), ("groq", GroqProvider)):
+        if isinstance(llm, cls):
+            return kind
+    return "unknown"
 
 
 _DEV_DEFAULT_KEY: Optional[str] = None

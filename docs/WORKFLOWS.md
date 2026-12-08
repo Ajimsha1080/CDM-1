@@ -1,0 +1,111 @@
+# Using CDM-1 in any domain
+
+A business brings three things: **its LLM**, **its rules** (as a domain pack) and **its data** (messages and records
+from its own systems). CDM-1 supplies the engine around them: attack screening, quote-checked reading, policy, memory
+of past decisions, a person's approval, measured trust and a signed audit trail.
+
+Keys with the `approver` role change settings and decide cases. `agent` keys send cases. `reporter` keys may also
+record outcomes.
+
+## 1. Connect your LLM (optional)
+
+Any OpenAI-compatible API works: OpenAI, Groq, Together, Azure OpenAI, or vLLM/Ollama inside your own network.
+
+```bash
+curl -X PUT $CDM/v1/tenant/llm -H "Authorization: Bearer $APPROVER_KEY" -H "Content-Type: application/json" \
+  -d '{"api_base": "https://api.openai.com/v1", "model_name": "gpt-4.1-mini", "api_key": "sk-..."}'
+curl -X POST $CDM/v1/tenant/llm/check -H "Authorization: Bearer $APPROVER_KEY"
+```
+
+- The key is encrypted at rest under the server's `CDM_SECRETS_KEY` and is never returned.
+- From then on your data goes only to this LLM. If it fails, agent runs pause and other features work without an LLM;
+  nothing falls back to the server's LLM.
+- A model inside a private network needs the operator to set `CDM_LLM_ALLOW_PRIVATE_HOSTS=1`.
+- Without any LLM, rules and people still work; the calling system then supplies the answers (`facts`).
+
+## 2. Define your workflow as a domain pack
+
+Start from an example: `GET /v1/workflows/examples` returns
+[`loan_hardship`](../cdm/workflows/examples/loan_hardship.json) and
+[`access_request`](../cdm/workflows/examples/access_request.json).
+
+| Part | What it is |
+|---|---|
+| `questions` | Yes/no questions read from the message (by your LLM, with a quote as proof) |
+| `records` | Values from your own systems: `number`, `integer`, `boolean` or `text`, with optional bounds |
+| `policy` | Limits you set, with defaults; change them later with `PUT /v1/workflows/{name}/policy` |
+| `actions` | The final actions a person can take. `request_info` and `human_review` always exist |
+| `rules` | Tried in order; the first whose `when` matches gives the proposal and its `reason` |
+
+Conditions are data, never code:
+
+```json
+{"fact": "hardship_stated", "is": "yes"}
+{"record": "balance", "op": ">", "policy": "max_plan_balance"}
+{"record": "employee_active", "op": "==", "value": false}
+{"missing": "days_overdue"}
+{"all": [...]}  {"any": [...]}  {"not": {...}}
+```
+
+A comparison with a record that is not known is false; only `missing` matches it. Reasons may use `{record.x}` and
+`{policy.y}`. Every name and type is checked when the pack is saved.
+
+```bash
+curl -X PUT $CDM/v1/workflows/loan_hardship -H "Authorization: Bearer $APPROVER_KEY" \
+  -H "Content-Type: application/json" -d @loan_hardship.json      # → {"name": "loan_hardship", "version": 1}
+```
+
+Each save is a new version. A case is decided against the version it was assessed with. `DELETE` retires a
+workflow: no new cases, old ones can still be decided.
+
+## 3. Send cases, let a person decide, record what happened
+
+```bash
+curl -X POST $CDM/v1/workflows/loan_hardship/cases -H "Authorization: Bearer $AGENT_KEY" -H "Content-Type: application/json" \
+  -d '{"text": "I lost my job last month, can I pay later?", "records": {"balance": 1200, "days_overdue": 20, "plans_last_year": 0}}'
+```
+
+The case comes back `pending` with the proposal, its reasons, the answers and where each came from, similar past
+decisions, what tended to happen after each action, and the workflow's autonomy level. Nothing is done until a person
+decides:
+
+```bash
+curl -X POST $CDM/v1/workflows/loan_hardship/cases/$CASE/decision -H "Authorization: Bearer $APPROVER_KEY" \
+  -d '{"action": "offer_payment_plan", "operator_id": "jo", "facts": {"wants_more_time": "yes", "hardship_stated": "yes", "disputes_debt": "no"}}'
+curl -X POST $CDM/v1/workflows/loan_hardship/cases/$CASE/outcome -H "Authorization: Bearer $REPORTER_KEY" \
+  -d '{"resolved": true, "hours_to_resolve": 30}'
+```
+
+The reviewer's `facts` are the labels that measure your LLM. Outcomes become the expected outcomes shown on later cases.
+
+## 4. Measure, then trust
+
+```bash
+curl -X POST $CDM/v1/workflows/loan_hardship/llm-check -H "Authorization: Bearer $APPROVER_KEY" \
+  -d '{"examples": [{"text": "...", "facts": {"wants_more_time": "yes"}}], "use_reviewed_cases": true}'
+curl $CDM/v1/workflows/loan_hardship/autonomy -H "Authorization: Bearer $APPROVER_KEY"
+curl $CDM/v1/workflows/loan_hardship/stats    -H "Authorization: Bearer $APPROVER_KEY"
+```
+
+The LLM check counts confident mistakes apart from a cautious "unknown", and sends fixed probe messages that must
+get no unsupported "yes". Both also work for the built-in workflow under the name `refund`.
+
+| Level | Name | Needs |
+|---|---|---|
+| 0 | shadow | Every new workflow |
+| 1 | suggest | 50 decided proposals, 80% agreement; with an LLM: a passed check at 90% and 90% of 20+ AI answers confirmed by reviewers |
+| 2 | auto_eligible | 500 decided proposals, 95% agreement; with an LLM: 95% on the check and on 200+ confirmed answers |
+
+Levels are reported only (`acts_alone` is always `false`): every case still waits for a person.
+
+## 5. Learn from your own decisions
+
+`python scripts/export_human_decisions.py --workflow loan_hardship` exports decided cases whose tenant allowed training
+(`training_allowed: true`), with the recorded outcome, as a labelled dataset for retraining
+(`scripts/retrain.py` keeps a regression gate and rollback). Cases flagged as possible attacks are never exported.
+
+## The neural model
+
+The trained network knows customer-support data only, and domain packs do not use it. On the decision endpoints,
+pass `domain` in `structured_features`: a domain it was not trained on makes it abstain (`out_of_domain: true`), and
+rules, memory and a person decide.

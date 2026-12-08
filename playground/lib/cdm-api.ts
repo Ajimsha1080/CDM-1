@@ -304,6 +304,8 @@ export interface RefundCase {
     injection_signals: string[];
     facts: Record<string, { answer: "yes" | "no" | "unknown"; evidence: string; source: string }>;
     precedents: Array<{ text: string; human_action: string; similarity: number }>;
+    expected_outcomes?: Record<string, Record<string, number>>;
+    autonomy_level?: number | null;
   };
   proposed_action: string;
   status: "pending" | "decided";
@@ -329,6 +331,27 @@ export interface RefundStats {
 }
 
 // Client Class
+export interface TenantLLMStatus {
+  configured: boolean;
+  can_store_keys: boolean;
+  settings?: { api_base: string; model_name: string; key_hint: string; updated_at: number; updated_by: string } | null;
+}
+
+export interface WorkflowSummary {
+  name: string;
+  version: number;
+  title: string;
+  updated_at: number;
+}
+
+export interface Autonomy {
+  level: number;
+  name: "shadow" | "suggest" | "auto_eligible" | string;
+  acts_alone: boolean;
+  next_level_needs: Record<string, string[]>;
+  evidence: Record<string, any>;
+}
+
 class CDMApiClient {
   private baseUrl: string;
   private apiKey: string | null = null;
@@ -743,6 +766,71 @@ class CDMApiClient {
 
   public async getRefundStats(): Promise<RefundStats> {
     return this.request<RefundStats>("/v1/refunds/stats");
+  }
+
+  // Approver actions: the key is used for this request only and never stored
+  private asApprover<T>(endpoint: string, method: string, approverKey: string, body?: unknown): Promise<T> {
+    return this.request<T>(endpoint, {
+      method,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: approverKey ? { Authorization: `Bearer ${approverKey}` } : {},
+    }, true);
+  }
+
+  // Tenant LLM (bring your own)
+  public async getTenantLLM(): Promise<TenantLLMStatus> {
+    return this.request<TenantLLMStatus>("/v1/tenant/llm");
+  }
+
+  public async saveTenantLLM(body: { api_base: string; model_name: string; api_key: string }, approverKey: string): Promise<TenantLLMStatus> {
+    return this.asApprover<TenantLLMStatus>("/v1/tenant/llm", "PUT", approverKey, body);
+  }
+
+  public async removeTenantLLM(approverKey: string): Promise<TenantLLMStatus> {
+    return this.asApprover<TenantLLMStatus>("/v1/tenant/llm", "DELETE", approverKey);
+  }
+
+  public async checkTenantLLM(approverKey: string): Promise<{ ok: boolean; model_name: string; latency_ms: number; error?: string | null }> {
+    return this.asApprover("/v1/tenant/llm/check", "POST", approverKey);
+  }
+
+  // Workflows (domain packs)
+  public async listWorkflows(): Promise<{ built_in: Array<{ name: string; title: string }>; packs: WorkflowSummary[] }> {
+    return this.request("/v1/workflows");
+  }
+
+  public async listWorkflowExamples(): Promise<Record<string, unknown>[]> {
+    return this.request("/v1/workflows/examples");
+  }
+
+  public async getWorkflow(name: string): Promise<{ version: number; pack: { questions?: Record<string, string> } & Record<string, unknown>; policy: Record<string, unknown> }> {
+    return this.request(`/v1/workflows/${encodeURIComponent(name)}`);
+  }
+
+  public async saveWorkflow(pack: Record<string, unknown>, approverKey: string): Promise<{ name: string; version: number }> {
+    return this.asApprover(`/v1/workflows/${encodeURIComponent(String(pack.name))}`, "PUT", approverKey, pack);
+  }
+
+  public async getAutonomy(name: string): Promise<Autonomy> {
+    return this.request<Autonomy>(`/v1/workflows/${encodeURIComponent(name)}/autonomy`);
+  }
+
+  public async listWorkflowCases(name: string, status: "pending" | "decided"): Promise<RefundCase[]> {
+    return this.request<RefundCase[]>(`/v1/workflows/${encodeURIComponent(name)}/cases?limit=100&status=${status}`);
+  }
+
+  public async createWorkflowCase(name: string, body: { text: string; records: Record<string, unknown> }): Promise<RefundCase> {
+    return this.request<RefundCase>(`/v1/workflows/${encodeURIComponent(name)}/cases`, { method: "POST", body: JSON.stringify(body) });
+  }
+
+  public async decideWorkflowCase(
+    name: string, caseId: string, action: string, operatorId: string, approverKey: string,
+    facts?: Record<string, FactAnswer>
+  ): Promise<RefundCase> {
+    return this.asApprover<RefundCase>(
+      `/v1/workflows/${encodeURIComponent(name)}/cases/${encodeURIComponent(caseId)}/decision`, "POST", approverKey,
+      { action, operator_id: operatorId, facts: facts || null }
+    );
   }
 
   // Memory & World State

@@ -18,6 +18,7 @@ import {
   X,
   MessageSquareText,
   ReceiptText,
+  Layers,
 } from "lucide-react";
 import { useMobileNav } from "./MobileNavContext";
 import { cdmApi } from "../lib/cdm-api";
@@ -58,6 +59,12 @@ const NAV_ITEMS = [
     href: "/refunds",
     icon: ReceiptText,
     badge: null,
+  },
+  {
+    name: "Workflows & LLM",
+    href: "/workflows",
+    icon: Layers,
+    badge: "Any domain",
   },
   {
     name: "Memory Store",

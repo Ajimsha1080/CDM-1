@@ -41,31 +41,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         continue-on-error: false
 
-  manifest-integrity:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-
-      - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install cryptography
-
-      - name: Recompute Manifest Hashes and Verify Authenticity (Software-Only)
-        run: |
-          python scripts/check_manifest_integrity.py --mode software_only
-
   test-and-verify:
-    needs: [lint-and-compliance, manifest-integrity]
+    needs: [lint-and-compliance]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -93,12 +70,12 @@ jobs:
         env:
           CDM_ENV: production
         run: |
-          # Zero-skips rule: fail if any test is skipped unless carrying requires_docker or requires_weights
-          pytest -rs --strict-markers -m "not requires_docker and not requires_weights" --junitxml=test-results.xml
+          # Zero-skips rule: fail if any test is skipped unless carrying requires_docker
+          pytest -rs --strict-markers -m "not requires_docker" --junitxml=test-results.xml
           python scripts/check_no_skips.py test-results.xml
 
   docker-tests:
-    needs: [manifest-integrity, lint-and-compliance]
+    needs: [lint-and-compliance]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -124,44 +101,8 @@ jobs:
           pytest -rs --strict-markers -m "requires_docker" --junitxml=docker-results.xml
           python scripts/check_no_skips.py docker-results.xml
 
-  neural-weights-tests:
-    # Manual workflow dispatch: downloads weights from remote Hugging Face repository
-    # Blocked pending public release of model checkpoint to cdm-project/cdm-1-general on Hugging Face Hub
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-
-      - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-lock.txt
-          pip install -e .
-
-      - name: Download Neural Checkpoint Weights
-        run: |
-          python scripts/download_weights.py
-
-      - name: Verify Full Model Manifest Integrity
-        run: |
-          python scripts/check_manifest_integrity.py --mode full_model
-
-      - name: Run Neural Checkpoint Verification Tests
-        run: |
-          pytest -rs --strict-markers -m "requires_weights" --junitxml=weights-results.xml
-          python scripts/check_no_skips.py weights-results.xml
-
   docker-build-and-live-api:
-    needs: [manifest-integrity, lint-and-compliance]
+    needs: [lint-and-compliance]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code

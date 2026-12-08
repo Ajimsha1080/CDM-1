@@ -33,7 +33,7 @@ Enterprises cannot deploy unconstrained LLMs into production environments where 
 | :--- | :--- | :--- |
 | **Who decides** | The model's text output | **Rules, policy and a person decide**; the LLM only reads messages and proposes, and its answers count only with a quote from the message |
 | **Safety & Policy Gating** | Soft linguistic prompts (Bypassable) | **🛡️ Hard Mathematical Logit Masking ($-\infty$)** |
-| **Future Simulation** | Guesswork based on next-token prediction | **🔮 Action-Conditioned Predictive Network** ($P(\text{success})$, $T_{\text{res}}$) |
+| **Learning** | Fixed until the vendor retrains | **🧩 A network per workflow**, trained on that workflow's own decisions and measured against them (shadow only) |
 | **LLM Choice & Cost** | One vendor's model and price | **🔑 Bring your own LLM** per tenant (any OpenAI-compatible API, including a model in your own network); the engine itself, rules and memory run on your servers |
 | **Data Privacy** | Every message goes to the vendor | **🔒 A tenant's data goes only to the LLM it chose**; with a model inside your network nothing leaves it. Without an LLM, rules, memory and people still work |
 | **Audit Trails** | Unpredictable, untracked text output | **✍️ Tamper-evident HMAC-SHA256 Cryptographic Signatures** |
@@ -47,8 +47,7 @@ Enterprises cannot deploy unconstrained LLMs into production environments where 
 * **🧩 Domain Packs for Any Domain**: a business defines its own workflow (questions, records, policy, actions, rules) as JSON at `/v1/workflows/{name}`. Every domain gets the same protections: attack-looking messages go to a person, LLM answers need a real quote, and every proposal waits for a person's decision. See [docs/WORKFLOWS.md](docs/WORKFLOWS.md).
 * **🔑 Bring Your Own LLM**: each tenant saves its own OpenAI-compatible model and key (`/v1/tenant/llm`); keys are encrypted at rest, and a tenant's data never falls back to the server's LLM. `POST /v1/workflows/{name}/llm-check` measures that LLM on the tenant's own labelled messages.
 * **📏 Earned Autonomy & Learning from Outcomes**: agreement with reviewers, reviewer-confirmed AI answers and the LLM check decide whether a workflow is in shadow, suggest or auto-eligible mode (reported only: nothing acts alone). Recorded outcomes show what tended to happen after each action, and decided cases export as training data.
-* **🧠 Neural Decision Model (customer support)**: ModernBERT-base (frozen) with a trained ~9M-parameter fusion and decision head, 158M parameters in all, trained on a small, mostly synthetic customer-support set. When a caller names a domain it was not trained on, it steps aside (`out_of_domain`) and rules, memory and a person decide; domain packs do not use it. Weights are not in this repository; without them a deterministic rule fallback runs in development.
-* **🧩 General Neural Network per Workflow (shadow)**: one design for any domain. It reads the message, facts and action names as text, trains on a workflow's own decided cases, and is measured on recent cases it never saw, next to the rules. It runs in shadow only: its scores are shown and measured, never used to decide.
+* **🧩 Neural Network per Workflow (shadow)**: the only neural network in CDM, one design for any domain. It reads the message, facts and action names as text, trains on a workflow's own decided cases, and is measured on recent cases it never saw, next to the rules. It runs in shadow only: its scores are shown and measured, never used to decide.
 * **🛡️ Deterministic Policy Gating**: Hard candidate logit masking and explicit tool/argument policy checks prevent prohibited actions from being selected or executed.
 * **🔮 Action-Conditioned Predictive Simulation**: Simulates future environment states *before* committing an action, estimating resolution time ($T_{\text{res}}$) and success probability ($P(\text{success})$).
 * **🔌 OpenAI & Claude Request Formats**: `/v1/chat/completions` and `/v1/messages` with SSE streaming. Answers come from CDM's own pipeline (phrased by the tenant's LLM when one is enabled); it is not a general-purpose chat model.
@@ -75,7 +74,7 @@ CDM-1 coordinates a strict **4-Layer Neuro-Symbolic Control Loop**:
  │ Layer 3: Decision & Planning Engine (Deterministic Gate)    │
  │ • Hard Prohibited Rules (Blocks destructive commands)       │
  │ • Dynamic Preconditions & SLA Constraint Verification       │
- │ • Neural Scorer Risk Signal (158M parameters when weights loaded)  │
+ │ • Rule-based Risk Scoring (uncalibrated, labelled as such)  │
  │ • Output: ALLOW | REQUIRE_HUMAN_APPROVAL | BLOCK            │
  └──────────────────────────────┬──────────────────────────────┘
                                 │ Allowed / Approved Action
@@ -112,7 +111,7 @@ pip install -e .
 
 ### 2. Verify System Health
 ```bash
-python -m pytest -q -p no:cacheprovider -m "not requires_docker and not requires_weights"
+python -m pytest -q -p no:cacheprovider -m "not requires_docker"
 ```
 
 ### 3. Launch Developer Playground (One Command)
@@ -192,7 +191,7 @@ The included Next.js playground gives operators a no-code visual interface:
 
 ## 📊 Benchmarks & Rigorous Evaluation
 
-> **Note**: Training and evaluation datasets in `research/datasets/` are synthetic, and pretrained model weights (`model.safetensors`) are not included in this git repository. Run `python scripts/check_leakage.py` to audit dataset splits and `python research/benchmarks/compare_engines.py` to reproduce engine comparisons locally with sample sizes and 95% bootstrap confidence intervals.
+> **Note**: Datasets in `research/datasets/` are synthetic. CDM ships no pretrained network: each workflow trains its own from its decisions. Run `python scripts/check_leakage.py` to audit dataset splits and `python research/benchmarks/compare_engines.py` to reproduce engine comparisons locally with sample sizes and 95% bootstrap confidence intervals.
 
 ---
 

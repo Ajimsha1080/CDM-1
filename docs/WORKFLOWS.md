@@ -101,8 +101,8 @@ Levels are reported only (`acts_alone` is always `false`): every case still wait
 ## 5. Learn from your own decisions
 
 `python scripts/export_human_decisions.py --workflow loan_hardship` exports decided cases whose tenant allowed training
-(`training_allowed: true`), with the recorded outcome, as a labelled dataset for retraining
-(`scripts/retrain.py` keeps a regression gate and rollback). Cases flagged as possible attacks are never exported.
+(`training_allowed: true`), with the recorded outcome, as a labelled dataset. Cases flagged as possible attacks are
+never exported.
 
 ## 6. A neural network for your workflow (shadow only)
 
@@ -123,12 +123,8 @@ DELETE /v1/workflows/{name}/neural         # approver; stops shadow scoring (ear
 - After training, every new case carries `assessment.neural_shadow`: a score per action, the top action, and
   `used_for_decision: false`. **It never changes the proposed action.** `GET .../neural` compares it with the people's
   decisions on cases decided since.
-- The text encoder is the loaded ModernBERT encoder when the server has one, otherwise hashed words. A network works
-  only with the encoder it was trained with; otherwise the case shows `neural_shadow.unavailable`.
+- The text encoder is hashed words (word and word-pair counts), unless the server provides another text encoder. A
+  network works only with the encoder it was trained with; otherwise the case shows `neural_shadow.unavailable`.
 - With few cases it learns little: on 48 training cases it can miss wording it has never seen.
 
-## The customer-support neural model
-
-The built-in network knows customer-support data only, and domain packs do not use it. On the decision endpoints,
-pass `domain` in `structured_features`: a domain it was not trained on makes it abstain (`out_of_domain: true`), and
-rules, memory and a person decide.
+CDM has no other neural network: the earlier customer-support network was removed.

@@ -1,5 +1,5 @@
 """CDM-1 — Cognitive Decision Model & Integrated Cognitive AI Engine
-Independent Trainable AI Decision Architecture
+Decision workflows for any domain: rules, memory, your own LLM, and networks learned per workflow
 """
 
 import importlib.metadata
@@ -11,7 +11,6 @@ except Exception:
     __version__ = "0.1.0"
 
 __all__ = [
-    "CDMModel",
     "CognitiveDecisionModel",
     "DecisionResult",
     "CognitiveEngine",
@@ -26,7 +25,6 @@ __all__ = [
 ]
 
 if TYPE_CHECKING:
-    from cdm.models.cdm_model import CDMModel
     from cdm.inference.pipeline import CognitiveDecisionModel, DecisionResult
     from cdm.cognitive.engine import CognitiveEngine
     from cdm.cognitive.state import (
@@ -42,10 +40,7 @@ if TYPE_CHECKING:
 
 
 def __getattr__(name: str):
-    if name == "CDMModel":
-        from cdm.models.cdm_model import CDMModel
-        return CDMModel
-    elif name in ("CognitiveDecisionModel", "DecisionResult"):
+    if name in ("CognitiveDecisionModel", "DecisionResult"):
         from cdm.inference.pipeline import CognitiveDecisionModel, DecisionResult
         if name == "CognitiveDecisionModel":
             return CognitiveDecisionModel

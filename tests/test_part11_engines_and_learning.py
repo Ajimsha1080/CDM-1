@@ -14,7 +14,6 @@ from cdm.memory.embedder import SemanticMemoryEmbedder
 from cdm.retrieval.vector_store import PersistentVectorStore
 from cdm.world_model.world_model import WorldModel
 from research.benchmarks.compare_engines import run_comparison
-from research.training.train_decision import evaluate_regression_gate
 
 
 def test_rule_fallback_engine_and_prohibited_masking(monkeypatch):
@@ -61,7 +60,6 @@ def test_compare_engines_reports_metrics_and_cis(tmp_path):
         assert len(m["accuracy_95ci"]) == 2
         assert 0.0 <= m["macro_f1"] <= 1.0
         assert 0.0 <= m["ece"] <= 1.0
-    assert report["engines"]["cdm_neural"]["status"] == "unavailable"
 
 
 def test_stage_feedback_dataset_and_regression_gate(tmp_path):
@@ -85,33 +83,6 @@ def test_stage_feedback_dataset_and_regression_gate(tmp_path):
     assert res["staged"] is True
     assert res["count"] == 1
     assert staged_path.exists()
-
-    # Regression gate: candidate beats baseline vs does not beat baseline
-    from cdm.data.curated_corpus import load_dataset_from_disk
-    val_subset = load_dataset_from_disk("research/datasets/val.jsonl")[:4]
-
-    class _DummyModel(torch.nn.Module):
-        def __init__(self, win_class: int):
-            super().__init__()
-            self.p = torch.nn.Parameter(torch.zeros(1))
-            self.win_class = win_class
-
-        def forward(self, input_ids, **kwargs):
-            b = input_ids.shape[0]
-            logits = torch.full((b, 2), -5.0)
-            logits[:, self.win_class] = 5.0
-            return {"decision": {"binary_logits": logits}}
-
-    # val_subset has both classes, or at least one differs if we flip win_class
-    cand = _DummyModel(win_class=val_subset[0].target_decision.binary_decision or 0)
-    base = _DummyModel(win_class=1 - (val_subset[0].target_decision.binary_decision or 0))
-    passed, details = evaluate_regression_gate(cand, base, val_subset[:1])
-    assert passed is True
-    assert details["candidate_accuracy"] > details["baseline_accuracy"]
-
-    rejected, r_details = evaluate_regression_gate(base, cand, val_subset[:1])
-    assert rejected is False
-    assert "did not beat" in r_details["reason"]
 
 
 def test_embedder_mean_pooling_and_vector_store_fallback():

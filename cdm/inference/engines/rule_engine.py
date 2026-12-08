@@ -11,12 +11,12 @@ from cdm.inference.pipeline import CognitiveDecisionModel, DecisionResult
 
 
 class RuleFallbackEngine(DecisionEngine):
-    """DecisionEngine using deterministic rule-based scoring (uncalibrated fallback)."""
+    """DecisionEngine using deterministic rule-based scoring (uncalibrated)."""
 
     engine_name = "rule_fallback"
 
     def __init__(self, model: Optional[CognitiveDecisionModel] = None):
-        self.model = model if (model is not None and model.is_fallback) else CognitiveDecisionModel(is_fallback=True)
+        self.model = model if model is not None else CognitiveDecisionModel()
 
     def decide(
         self,

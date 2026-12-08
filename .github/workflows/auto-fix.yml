@@ -27,15 +27,11 @@ jobs:
           pip install -r requirements-lock.txt
           pip install -e .
 
-      - name: Verify Manifest Integrity
-        run: |
-          python scripts/check_manifest_integrity.py
-
       - name: Run Pytest Suite with JUnit XML
         env:
           CDM_ENV: production
         run: |
-          pytest -rs --strict-markers -m "not requires_docker and not requires_weights" --junitxml=test-results.xml
+          pytest -rs --strict-markers -m "not requires_docker" --junitxml=test-results.xml
 
       - name: Enforce Zero-Skips Verification Gate
         run: |

@@ -284,16 +284,6 @@ def _generate_test_keypair():
     return priv_hex, pub_hex
 
 
-def test_checkpoint_authenticity_valid_signed_release():
-    """Validates that genuine model checkpoint with valid signed manifest passes verification."""
-    model_dir = "experiments/release/cdm-1-general"
-    auth_info = verify_checkpoint_authenticity(model_dir, verify_signature=True)
-    assert auth_info["status"] == "authenticated"
-    assert auth_info["signature_verified"] is True
-    assert auth_info["signature_algorithm"] == "Ed25519"
-    assert auth_info["sha256"] == "9fab839b607312d4697cbc4af95993832f793c7b5a3640f5dc7579e29319495a"
-
-
 def test_checkpoint_authenticity_unsigned_manifest_rejected():
     """Validates that an unsigned manifest missing manifest_signature is rejected."""
     with tempfile.TemporaryDirectory() as tmpdir:

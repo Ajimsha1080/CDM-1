@@ -333,21 +333,6 @@ class _FakeNet:
         }
 
 
-def test_choice_task_preserves_network_abstention():
-    import torch
-
-    def tok(x, **k):
-        n = len(x) if isinstance(x, list) else 1
-        return {"input_ids": torch.ones((n, 8), dtype=torch.long), "attention_mask": torch.ones((n, 8), dtype=torch.long)}
-
-    model = CognitiveDecisionModel(model=_FakeNet(), tokenizer=tok, device="cpu")
-    choice = model.decide("unclear", task="choice", candidates=["a", "b"]).to_dict()
-    assert choice["abstain"] is True and "uncertainty" in choice["abstention_reason"]
-    # Tool ranking: advisory only, but never hidden
-    ranking = model.decide("unclear", task="agent_control_step", candidates=["a", "b"]).to_dict()
-    assert ranking["abstain"] is False and ranking["network_abstained"] is True
-
-
 def test_contradictory_constraints_block_every_choice(engine):
     res = engine.process(
         text="Resolve the ticket", candidates=["auto_resolve", "escalate_to_tier2"],

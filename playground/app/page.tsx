@@ -175,7 +175,7 @@ export default function DashboardPage() {
     }
   };
 
-  const isNeural = readiness?.mode === "neural" && readiness?.weights_verified;
+  const isReady = readiness?.status === "ready";
 
   const pythonSnippet = `from cdm.inference.pipeline import CognitiveDecisionModel
 
@@ -360,19 +360,19 @@ print("Abstention Gate:", decision.abstain)`;
             <div className="flex items-center gap-2">
               <span
                 className={`w-2 h-2 rounded-full ${
-                  isNeural ? "bg-[#16A34A]" : "bg-[#D97706]"
+                  isReady ? "bg-[#16A34A]" : "bg-[#D97706]"
                 }`}
               />
               <span className="text-lg font-bold text-[#1C1917] tracking-tight">
-                {readiness ? (isNeural ? "Neural Hybrid" : "Rule Fallback") : "Offline"}
+                {readiness ? "Rules core" : "Offline"}
               </span>
             </div>
             <p className="text-xs text-[#78716C] font-mono mt-1">
-              Parameters: {readiness?.parameters || "158M"}
+              No pretrained network
             </p>
           </div>
           <div className="text-[10px] text-[#A8A29E] font-mono truncate">
-            {diagnostics?.model.model_path || "release/cdm-1-general"}
+            {readiness?.decision_core || "rules"}
           </div>
         </div>
 
@@ -398,36 +398,17 @@ print("Abstention Gate:", decision.abstain)`;
           </div>
         </div>
 
-        {/* Cryptographic Trust */}
+        {/* Learning */}
         <div className="luxury-card rounded-2xl p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between text-[11px] font-mono text-[#78716C]">
-            <span>CHECKPOINT TRUST</span>
+            <span>NEURAL NETWORKS</span>
             <ShieldCheck className="w-4 h-4 text-[#16A34A]" strokeWidth={1.75} />
           </div>
           <div className="my-3">
-            <div className="flex items-center gap-1.5 text-lg font-bold text-[#1C1917]">
-              {readiness?.weights_verified ? (
-                <>
-                  <CheckCircle2 className="w-4 h-4 text-[#16A34A]" strokeWidth={1.75} />
-                  <span className="text-[#15803D]">Signed & Verified</span>
-                </>
-              ) : (
-                <>
-                  <AlertTriangle className="w-4 h-4 text-[#D97706]" strokeWidth={1.75} />
-                  <span className="text-[#92400E]">Unverified</span>
-                </>
-              )}
-            </div>
-            <p
-              className="text-[10px] text-[#78716C] font-mono mt-1 truncate"
-              title={readiness?.weights_sha256 || "None"}
-            >
-              SHA-256: {readiness?.weights_sha256 ? readiness.weights_sha256.slice(0, 16) + "..." : "Fallback Mode"}
-            </p>
+            <div className="text-lg font-bold text-[#1C1917]">Per workflow</div>
+            <p className="text-[10px] text-[#78716C] font-mono mt-1">Trained on each workflow&apos;s decisions</p>
           </div>
-          <div className="text-[10px] text-[#A8A29E] font-mono">
-            Ed25519 Manifest: {readiness?.manifest_signature_verified ? "Cryptographically Valid" : "Unsigned"}
-          </div>
+          <div className="text-[10px] text-[#A8A29E] font-mono">Shadow only: shown and measured, never decides</div>
         </div>
 
         {/* SQLite Persistence */}

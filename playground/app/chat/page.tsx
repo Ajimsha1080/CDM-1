@@ -674,7 +674,7 @@ function CognitiveQAPageContent() {
                     {/* 6. Context Provenance Notice */}
                     <div className="pt-2 border-t border-[#F5F3ED] flex items-center justify-between text-[10px] font-mono text-[#A8A29E]">
                       <span>
-                        Verified: {turn.response.used_neural_inference !== false ? "158M ModernBERT Neural Core" : "Deterministic Engine"}
+                        Decided by: rules core (uncalibrated)
                       </span>
                       <button
                         onClick={() => handleCopyJson(turn.response, turn.id)}

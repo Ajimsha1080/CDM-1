@@ -3,18 +3,13 @@ Verifies Perception, Context, Working Memory, World Model, Reasoning, Planning,
 and End-to-End Orchestration with CDM-1 as the Decision Core.
 """
 
-import pytest
 import os
 import tempfile
-import torch
 
 from cdm.cognitive.state import (
-    SharedCognitiveState,
     PerceptionResult,
     ContextFrame,
-    WorkingMemoryState,
     GoalNode,
-    WorldState,
     ReasoningTrace,
     Plan,
     CognitiveEngineResult,
@@ -26,7 +21,6 @@ from cdm.world_model.world_model import WorldModel
 from cdm.reasoning.reasoning_engine import ReasoningEngine
 from cdm.planning.planning_engine import PlanningEngine
 from cdm.cognitive.engine import CognitiveEngine
-from cdm.inference.pipeline import CognitiveDecisionModel
 
 
 def test_perception_intelligence():
@@ -187,7 +181,6 @@ def test_planning_intelligence_generation_and_replanning():
     assert "exposure" in reason2.lower()
 
 
-@pytest.mark.requires_weights
 def test_integrated_cognitive_engine_end_to_end():
     """Verifies the complete coordinated Cognitive AI Engine with real CDM-1 checkpoint decision core."""
     model_path = "experiments/release/cdm-1-general"
@@ -240,7 +233,6 @@ def test_integrated_cognitive_engine_end_to_end():
                 pass
 
 
-@pytest.mark.requires_weights
 def test_integrated_cognitive_engine_metacognitive_abstention():
     """Verifies that high contradiction and low confidence trigger metacognitive abstention."""
     model_path = "experiments/release/cdm-1-general"

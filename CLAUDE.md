@@ -12,7 +12,7 @@ This document establishes non-negotiable operational rules for all AI coding age
 
 2. **No Skipping or Weakening Tests**:
    - `pytest.skip` is strictly forbidden in normal test suites.
-   - Tests requiring optional external environments must be explicitly tagged with dedicated markers (`@pytest.mark.requires_docker`, `@pytest.mark.requires_weights`) and filtered cleanly in CI runner configurations.
+   - Tests requiring optional external environments must be explicitly tagged with dedicated markers (`@pytest.mark.requires_docker`) and filtered cleanly in CI runner configurations.
    - The zero-skips gate (`scripts/check_no_skips.py`) must pass on every run.
 
 3. **No Hand-Written Results or Mock Evidence**:
@@ -29,7 +29,7 @@ This document establishes non-negotiable operational rules for all AI coding age
 
 CDM-1 operates as an **LLM + CDM Control Loop**:
 - **Layer 1: Foundation Model Layer** — Each tenant's own OpenAI-compatible LLM (`/v1/tenant/llm`, keys encrypted under `CDM_SECRETS_KEY`); otherwise the server's Groq model (`openai/gpt-oss-120b` by default; `GROQ_API_KEY`), none (`CDM_LLM_PROVIDER=none`), or the offline mock in tests. A tenant with its own LLM never falls back to the server's. Generates candidate tool calls and action proposals.
-- **Domain packs** — `cdm/workflows/packs.py`: tenants define workflows as data (`/v1/workflows`); refunds stay the built-in workflow (`/v1/refunds`). Each workflow can train a general network (`cdm/learning/general_scorer.py`, `/v1/workflows/{name}/neural`) that runs in shadow only and never changes a proposal.
+- **Domain packs** — `cdm/workflows/packs.py`: tenants define workflows as data (`/v1/workflows`); refunds stay the built-in workflow (`/v1/refunds`). Each workflow can train its own network (`cdm/learning/general_scorer.py`, `/v1/workflows/{name}/neural`), the only neural network in CDM; it runs in shadow only and never changes a proposal. There is no pretrained customer-support network any more.
 - **Layer 2: CDM Cognitive Engine** — Dual-memory (Episodic + Semantic), perception, world state tracking, context distillation.
 - **Layer 3: Decision & Planning Engine** — Goal management, invariant policy gating, risk scoring, sequential planner, candidate ranking.
 - **Layer 4: Execution & Feedback** — Container-sandboxed shell tool, hardened HTTP client, signed HMAC provenance audit trail, verifiable feedback back into Layer 2.
@@ -40,11 +40,8 @@ CDM-1 operates as an **LLM + CDM Control Loop**:
 
 ```bash
 # Run standard test suite with zero skips:
-pytest -rs --strict-markers -m "not requires_docker and not requires_weights" --junitxml=test-results.xml
+pytest -rs --strict-markers -m "not requires_docker" --junitxml=test-results.xml
 python scripts/check_no_skips.py test-results.xml
-
-# Verify release manifest integrity and signature:
-python scripts/check_manifest_integrity.py
 
 # Run end-to-end smoke test (unset CDM_ENV means production, which refuses to start without
 # CDM_HMAC_SECRET of at least 32 bytes; locally, set CDM_ENV=development and a throwaway secret):

@@ -11,15 +11,7 @@ def test_cli_version():
     res = subprocess.run([sys.executable, "-m", "cdm.cli", "version"], capture_output=True, text=True)
     assert res.returncode == 0
     assert "CDM-1 Cognitive Decision Architecture" in res.stdout
-    assert "ModernBERT-base (158M parameters)" in res.stdout
-
-
-def test_cli_verify():
-    """Verify 'cdm verify' executes Ed25519 signature checks."""
-    res = subprocess.run([sys.executable, "-m", "cdm.cli", "verify"], capture_output=True, text=True)
-    assert res.returncode == 0
-    assert "Checkpoint Authenticated Successfully" in res.stdout
-    assert "9fab839b607312d4" in res.stdout
+    assert "Decision core: rules" in res.stdout
 
 
 def test_sdk_response_schema_v12():

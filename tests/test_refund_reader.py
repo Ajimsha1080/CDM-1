@@ -114,16 +114,3 @@ def test_ai_made_files_are_marked_and_do_not_overlap():
     assert gen.generate(20, 1, False, []) == gen.generate(20, 1, False, [])
 
 
-@pytest.mark.requires_weights
-def test_shipped_reader_loads_with_the_release_encoder_and_reads():
-    from cdm.inference.pipeline import CognitiveDecisionModel
-
-    model = CognitiveDecisionModel.from_pretrained("experiments/release/cdm-1-general", local_files_only=True)
-    reader = RefundReader.load(
-        "experiments/refund_reader_ai_made", model.model.language_encoder.transformer, model.tokenizer
-    )
-    text = "The kettle is cracked. Please refund me."
-    facts = reader.read(text)
-    assert facts["item_problem"].answer == Answer.YES and facts["item_problem"].evidence in text
-    assert facts["wants_refund"].answer == Answer.YES
-    assert reader.read("How is the weather?")["item_problem"].answer == Answer.UNKNOWN

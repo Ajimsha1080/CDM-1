@@ -33,19 +33,16 @@ ENV PATH=/home/cdmuser/.local/bin:$PATH \
     CDM_ENV=production \
     PORT=8000
 
-# Copy application source code and verified release artifacts
+# Copy application source code
 COPY cdm/ ./cdm/
 COPY sdk/ ./sdk/
 COPY api/ ./api/
-COPY scripts/cache_backbone.py ./scripts/cache_backbone.py
 COPY scripts/docker_entrypoint.py ./scripts/docker_entrypoint.py
-COPY experiments/release/cdm-1-general/ ./experiments/release/cdm-1-general/
 
 ENV HF_HOME=/home/cdmuser/.cache/huggingface
 
-# Prepare directories, pre-cache ModernBERT backbone, and assign permissions to non-root user
+# Prepare directories and assign permissions to non-root user
 RUN mkdir -p /app/experiments /data /home/cdmuser/.cache/huggingface \
-    && python scripts/cache_backbone.py \
     && chown -R cdmuser:cdmuser /app /data /home/cdmuser
 
 USER cdmuser

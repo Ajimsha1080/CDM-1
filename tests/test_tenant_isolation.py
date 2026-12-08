@@ -3,14 +3,12 @@ Verifies that context, world state, working memory, persistent storage, feedback
 and concurrent model inference strictly enforce tenant boundaries without cross-talk.
 """
 
-import pytest
 import os
 import tempfile
 import threading
-from typing import Dict, List, Any
 
 from cdm.cognitive.engine import CognitiveEngine
-from cdm.cognitive.state import PerceptionResult, EntityMention
+from cdm.cognitive.state import PerceptionResult
 from cdm.context.context_engine import ContextEngine
 from cdm.world_model.world_model import WorldModel
 from cdm.memory.working_memory import WorkingMemory
@@ -163,7 +161,6 @@ def test_durable_feedback_tenant_isolation():
                 pass
 
 
-@pytest.mark.requires_weights
 def test_concurrent_multithreaded_cognitive_processing():
     """Verifies that concurrent requests from different tenants do not corrupt shared state."""
     model_path = "experiments/release/cdm-1-general"
@@ -217,7 +214,6 @@ def test_concurrent_multithreaded_cognitive_processing():
                 pass
 
 
-@pytest.mark.requires_weights
 def test_simultaneous_requests_same_session():
     """Requirement 12: Verifies simultaneous concurrent requests against the EXACT same session are synchronized."""
     model_path = "experiments/release/cdm-1-general"

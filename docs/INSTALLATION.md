@@ -4,11 +4,9 @@
 
 ### Hardware Requirements
 - **CPU**: x86_64 or ARM64 architecture with AVX2 instruction support. Minimum 4 physical cores recommended.
-- **RAM**: Minimum 8 GB system RAM (16 GB recommended for full neural inference with ModernBERT-base backbone).
-- **Disk Space**:
-  - Software-only installation: ~500 MB.
-  - Full model distribution (including `model.safetensors` and cache): ~5 GB free space.
-- **GPU (Optional)**: NVIDIA GPU with CUDA 11.8+ or 12.x for accelerated neural inference; full CPU fallback is natively supported.
+- **RAM**: Minimum 8 GB system RAM.
+- **Disk Space**: ~500 MB.
+- **GPU**: not needed. The per-workflow networks are small and train on CPU.
 
 ### Software Environment
 - **Operating System**: Linux (Ubuntu 22.04+ / Debian 12+), macOS (13+ Ventura / 14+ Sonoma), or Windows 10/11 (PowerShell 7+ / WSL2).
@@ -64,27 +62,10 @@ python -m compileall -q .
 
 ---
 
-## 3. Neural Checkpoint Setup
+## 3. No Model Download
 
-CDM-1 operates in two verifiable deployment modes:
-
-### Mode A: Software-Only Mode (Weightless)
-In this mode, CDM-1 runs using deterministic rule-based heuristic scoring and risk assessment. No weights download is required.
-Verify integrity:
-```bash
-python scripts/check_manifest_integrity.py --mode software_only
-```
-
-### Mode B: Full Neural Model Mode
-For deep cognitive candidate ranking, causal outcome prediction, and calibrated risk estimation:
-1. Ensure `model.safetensors` (633,465,536 bytes) is placed in:
-   ```
-   experiments/release/cdm-1-general/model.safetensors
-   ```
-2. Verify release manifest integrity, SHA-256 digests, and Ed25519 digital signatures:
-   ```bash
-   python scripts/check_manifest_integrity.py --mode full_model
-   ```
+CDM ships no pretrained network, so there are no weights to download. The decision core is rules; each workflow
+trains its own small network from its decided cases (`POST /v1/workflows/{name}/neural/train`).
 
 ---
 
@@ -97,13 +78,10 @@ Execute the test suite to verify full functionality:
 pytest --collect-only -q
 
 # Execute standard test suite (zero skips required)
-pytest -rs --strict-markers -m "not requires_docker and not requires_weights" --junitxml=test-results.xml
+pytest -rs --strict-markers -m "not requires_docker" --junitxml=test-results.xml
 
 # Enforce zero-skips gate
 python scripts/check_no_skips.py test-results.xml
-
-# Run live neural inference tests (requires model.safetensors)
-pytest -m requires_weights
 ```
 
 ---

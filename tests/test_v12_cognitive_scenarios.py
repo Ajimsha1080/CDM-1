@@ -12,40 +12,30 @@ Scenario 3: Execution, outcome verification, and feedback-based memory adaptatio
 """
 
 import os
-import time
 import tempfile
 import pytest
 
-pytestmark = pytest.mark.requires_weights
 
 from cdm.cognitive.state import (
     GoalNode,
     WorldState,
     ReasoningTrace,
-    Plan,
-    ExecutedActionStep,
-    CognitiveEngineResult,
 )
 from cdm.cognitive.engine import CognitiveEngine
 from cdm.planning.planning_engine import PlanningEngine
 from cdm.world_model.world_model import WorldModel
-from cdm.memory.storage import SQLiteMemoryStorage
-from cdm.memory.episodic import EpisodicMemory, MemoryRecord
-from cdm.memory.semantic import SemanticMemory, PolicyRule
+from cdm.memory.episodic import MemoryRecord
+from cdm.memory.semantic import PolicyRule
 from cdm.inference.pipeline import CognitiveDecisionModel
 
 MODEL_PATH = "experiments/release/cdm-1-general"
 
-pytestmark = pytest.mark.requires_weights
 
 
 @pytest.fixture(scope="module")
 def shared_decision_model():
     """Loads genuine trained model checkpoint once for the integration scenarios."""
-    safetensors_file = os.path.join(MODEL_PATH, "model.safetensors")
-    if not os.path.exists(safetensors_file):
-        raise FileNotFoundError(f"Model checkpoint required for requires_weights test: {safetensors_file}")
-    return CognitiveDecisionModel.from_pretrained(model_name_or_path=MODEL_PATH, local_files_only=True)
+    return CognitiveDecisionModel()
 
 
 # =========================================================================

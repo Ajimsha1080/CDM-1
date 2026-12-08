@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CDM-1 Unified Command-Line Interface (CLI).
 Provides enterprise commands for serving, development playground,
-manifest verification, one-shot decision inference, and health diagnostics.
+one-shot decisions, and health diagnostics.
 """
 
 import sys
@@ -12,24 +12,7 @@ import json
 def cmd_version(args):
     from cdm import __version__
     print(f"CDM-1 Cognitive Decision Architecture v{__version__}")
-    print("Underlying Model: ModernBERT-base (158M parameters)")
-    print("Status: Production-Ready (Verified)")
-
-
-def cmd_verify(args):
-    print("[*] Verifying CDM-1 release checkpoint integrity and Ed25519 cryptographic signature...")
-    from cdm.security.manifest_verification import verify_checkpoint_authenticity, SecurityVerificationError
-    model_dir = args.model_dir or "experiments/release/cdm-1-general"
-    try:
-        res = verify_checkpoint_authenticity(model_dir)
-        print("[+] Checkpoint Authenticated Successfully!")
-        print(f"    Status: {res.get('status')}")
-        print(f"    SHA-256: {res.get('sha256')}")
-        print(f"    Signature Verified: {res.get('signature_verified')}")
-        print(f"    Tensor Count: {res.get('tensor_count')}")
-    except SecurityVerificationError as e:
-        print(f"[!] Security Verification FAILED: {e}")
-        sys.exit(1)
+    print("Decision core: rules. Neural networks are learned per workflow from its decisions (shadow mode).")
 
 
 def cmd_serve(args):
@@ -48,7 +31,7 @@ def cmd_playground(args):
 
 def cmd_decide(args):
     from sdk.cdm_sdk import CDM
-    client = CDM(mode=args.mode, local_model_path=args.model_dir)
+    client = CDM(mode=args.mode)
     structured = {}
     if args.structured_json:
         try:
@@ -78,11 +61,6 @@ def main():
     parser_ver = subparsers.add_parser("version", help="Print CDM-1 version and architecture details")
     parser_ver.set_defaults(func=cmd_version)
 
-    # verify
-    parser_verify = subparsers.add_parser("verify", help="Verify release checkpoint SHA-256 and Ed25519 signature")
-    parser_verify.add_argument("--model-dir", default="experiments/release/cdm-1-general", help="Path to checkpoint directory")
-    parser_verify.set_defaults(func=cmd_verify)
-
     # serve
     parser_serve = subparsers.add_parser("serve", help="Start the FastAPI REST backend server")
     parser_serve.add_argument("--host", default="127.0.0.1", help="Host interface to bind")
@@ -101,7 +79,6 @@ def main():
     parser_decide.add_argument("--candidates", help="Comma-separated candidate action IDs")
     parser_decide.add_argument("--structured-json", help="JSON string of structured tabular features")
     parser_decide.add_argument("--mode", default="local", choices=["local", "hosted"], help="Execution mode")
-    parser_decide.add_argument("--model-dir", default="experiments/release/cdm-1-general", help="Path to local weights")
     parser_decide.set_defaults(func=cmd_decide)
 
     args = parser.parse_args()

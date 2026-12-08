@@ -262,14 +262,9 @@ export interface DiagnosticsResponse {
   };
   model: {
     initialized: boolean;
-    mode: "neural" | "rule_based_fallback";
-    is_fallback: boolean;
-    parameters: string;
-    model_path: string;
-    weights_exist: boolean;
-    manifest_exist: boolean;
-    weights_sha256?: string | null;
-    load_error?: string | null;
+    mode: "rules";
+    general_network: string;
+    has_load_error: boolean;
   };
   databases: {
     api_keys: boolean;
@@ -285,12 +280,7 @@ export interface DiagnosticsResponse {
 
 export interface ReadinessResponse {
   status: string;
-  model_loaded: boolean;
-  mode: string;
-  weights_verified: boolean;
-  manifest_signature_verified: boolean;
-  weights_sha256?: string | null;
-  parameters: string;
+  decision_core: string;
   timestamp: number;
 }
 

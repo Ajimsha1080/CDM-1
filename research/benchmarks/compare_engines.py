@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Compare CDMNeuralEngine vs RuleFallbackEngine vs LogisticRegression vs GradientBoostingClassifier.
+"""Compare RuleFallbackEngine vs LogisticRegression vs GradientBoostingClassifier.
 
 Evaluates all engines on the same held-out test set (research/datasets/test.jsonl),
 reporting accuracy, macro-F1, Expected Calibration Error (ECE), sample size (n),
-and 95% bootstrap confidence intervals, and honestly stating whether the neural
-model beats the tabular baselines.
+and 95% bootstrap confidence intervals.
 """
 
 import argparse
@@ -24,7 +23,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../.
 from cdm.data.curated_corpus import load_dataset_from_disk
 from cdm.data.dataset_loader import _normalize_template_key
 from cdm.data.preprocessor import DecisionPreprocessor
-from cdm.inference.engines import CDMNeuralEngine, RuleFallbackEngine
+from cdm.inference.engines import RuleFallbackEngine
 
 
 def compute_ece(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 10) -> float:
@@ -165,58 +164,6 @@ def run_comparison(
     results["distinct_engines"]["rule_fallback"] = evaluate_predictions(
         y_dist, np.asarray(rf_d_preds), np.asarray(rf_d_probs)
     )
-
-    # 4. CDMNeuralEngine (only if real weights are loaded; never fake neural scores)
-    try:
-        neural_engine = CDMNeuralEngine(model_path=model_path, local_files_only=True)
-        nn_preds, nn_probs = [], []
-        for ex in test_examples:
-            res = neural_engine.decide(text=ex.input_text, structured_features=ex.structured_features, task="binary")
-            pred = 1 if str(res.decision).upper() in ("YES", "1", "TRUE", "APPROVE") else 0
-            prob = float(res.confidence) if res.confidence is not None else 0.5
-            nn_preds.append(pred)
-            nn_probs.append(prob if pred == 1 else 1.0 - prob)
-        results["engines"]["cdm_neural"] = evaluate_predictions(
-            y_test, np.asarray(nn_preds), np.asarray(nn_probs)
-        )
-        nn_d_preds, nn_d_probs = [], []
-        for ex in distinct_test_examples:
-            res = neural_engine.decide(text=ex.input_text, structured_features=ex.structured_features, task="binary")
-            pred = 1 if str(res.decision).upper() in ("YES", "1", "TRUE", "APPROVE") else 0
-            prob = float(res.confidence) if res.confidence is not None else 0.5
-            nn_d_preds.append(pred)
-            nn_d_probs.append(prob if pred == 1 else 1.0 - prob)
-        results["distinct_engines"]["cdm_neural"] = evaluate_predictions(
-            y_dist, np.asarray(nn_d_preds), np.asarray(nn_d_probs)
-        )
-    except Exception as exc:
-        err_entry = {
-            "status": "unavailable",
-            "reason": str(exc),
-            "n": 0,
-        }
-        results["engines"]["cdm_neural"] = err_entry
-        results["distinct_engines"]["cdm_neural"] = dict(err_entry)
-
-    # Honest comparison summary
-    nn = results["engines"]["cdm_neural"]
-    if "accuracy" in nn:
-        best_baseline_acc = max(
-            results["engines"]["logistic_regression"]["accuracy"],
-            results["engines"]["gradient_boosting"]["accuracy"],
-            results["engines"]["rule_fallback"]["accuracy"],
-        )
-        beats = nn["accuracy"] > best_baseline_acc
-        results["neural_beats_all_baselines"] = beats
-        results["honest_summary"] = (
-            f"CDMNeuralEngine accuracy={nn['accuracy']:.4f} (n={nn['n']}) "
-            f"{'BEATS' if beats else 'DOES NOT BEAT'} best baseline accuracy={best_baseline_acc:.4f}."
-        )
-    else:
-        results["neural_beats_all_baselines"] = False
-        results["honest_summary"] = (
-            f"CDMNeuralEngine was not evaluated because real weights were not loaded: {nn.get('reason')}"
-        )
 
     if output_path:
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)

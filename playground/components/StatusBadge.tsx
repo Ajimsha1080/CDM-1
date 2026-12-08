@@ -52,24 +52,24 @@ export function StatusBadge() {
     );
   }
 
-  const isNeural = ready.mode === "neural" && ready.weights_verified;
+  const isReady = ready.status === "ready";
 
   return (
     <div
       onClick={checkStatus}
-      title={`CDM-1 ${isNeural ? "Neural" : "Fallback"} Mode (${ready.parameters}). Click to refresh.`}
+      title={`CDM-1 decision core: ${ready.decision_core}. Click to refresh.`}
       className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono border cursor-pointer transition shadow-xs ${
-        isNeural
+        isReady
           ? "bg-[#EDF7F2] text-[#166534] border-[#B7E4C7] hover:bg-[#E2F4EA]"
           : "bg-[#FFFBEB] text-[#92400E] border-[#FDE68A] hover:bg-[#FEF3C7]"
       }`}
     >
-      {isNeural ? (
+      {isReady ? (
         <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A]" strokeWidth={1.75} />
       ) : (
         <AlertTriangle className="w-3.5 h-3.5 text-[#D97706]" strokeWidth={1.75} />
       )}
-      <span className="font-semibold tracking-tight">{isNeural ? "Neural 158M" : "Fallback"}</span>
+      <span className="font-semibold tracking-tight">Rules core</span>
       <span className="opacity-70 text-[11px] hidden sm:inline">({ready.status})</span>
     </div>
   );

@@ -58,7 +58,6 @@ export default function DiagnosticsPage() {
     setTimeout(() => setCopiedCmd(null), 2000);
   };
 
-  const isNeural = ready?.mode === "neural" && ready?.weights_verified;
 
   return (
     <div className="max-w-7xl mx-auto space-y-6 pb-12">
@@ -74,7 +73,7 @@ export default function DiagnosticsPage() {
             </span>
           </div>
           <p className="text-xs text-[#78716C] mt-1.5 leading-relaxed">
-            Real-time hardware inspection, PyTorch compute device detection, SafeTensors SHA-256 verification, and SQLite persistence enclaves.
+            Runtime inspection, decision core status, and SQLite persistence enclaves.
           </p>
         </div>
 
@@ -137,46 +136,25 @@ export default function DiagnosticsPage() {
           </div>
         </div>
 
-        {/* Section 2: Model & Checkpoint Integrity */}
+        {/* Section 2: Decision core */}
         <div className="luxury-card p-6 rounded-xl space-y-4">
           <div className="flex items-center justify-between border-b border-[#E8E5DC] pb-3">
             <h3 className="text-xs font-mono uppercase text-[#1C1917] font-bold flex items-center gap-2">
               <Cpu className="w-4 h-4 text-[#1C1917]" strokeWidth={1.75} />
-              Neural Weights & Checkpoint Trust
+              Decision Core
             </h3>
-            <span
-              className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-semibold ${
-                isNeural ? "luxury-pill-green" : "luxury-pill-amber"
-              }`}
-            >
-              {isNeural ? "NEURAL 158M" : "FALLBACK"}
-            </span>
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full font-semibold luxury-pill-green">RULES</span>
           </div>
 
           <div className="space-y-2.5 text-xs font-mono">
             <div className="flex justify-between py-1.5 border-b border-[#F5F3ED]">
-              <span className="text-[#78716C]">Backbone Model:</span>
-              <span className="text-[#1C1917] font-bold">answerdotai/ModernBERT-base</span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-[#F5F3ED]">
-              <span className="text-[#78716C]">Model SafeTensors:</span>
-              <span className={diag?.model.weights_exist ? "text-[#166534] font-semibold" : "text-[#92400E]"}>
-                {diag?.model.weights_exist ? "model.safetensors Verified" : "Weights Absent"}
-              </span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-[#F5F3ED]">
-              <span className="text-[#78716C]">Ed25519 Manifest Signature:</span>
-              <span className={ready?.manifest_signature_verified ? "text-[#166534] font-semibold" : "text-[#92400E]"}>
-                {ready?.manifest_signature_verified ? "Cryptographically Valid" : "Unsigned"}
-              </span>
+              <span className="text-[#78716C]">Core:</span>
+              <span className="text-[#1C1917] font-bold">{ready?.decision_core || "unknown"}</span>
             </div>
             <div className="flex flex-col py-1.5">
-              <span className="text-[#78716C]">SafeTensors SHA-256 Digest:</span>
-              <span
-                className="text-[10px] text-[#44403C] truncate mt-1 bg-[#FAF9F5] p-2 rounded-lg border border-[#E8E5DC] font-mono select-all"
-                title={ready?.weights_sha256 || "None"}
-              >
-                {ready?.weights_sha256 || "Fallback Mode (Rule-based decision core active)"}
+              <span className="text-[#78716C]">Neural networks:</span>
+              <span className="text-[10px] text-[#44403C] mt-1 bg-[#FAF9F5] p-2 rounded-lg border border-[#E8E5DC] font-mono">
+                {diag?.model.general_network || "Learned per workflow, shadow only"}
               </span>
             </div>
           </div>

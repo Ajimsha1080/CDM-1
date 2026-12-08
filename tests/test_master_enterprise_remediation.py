@@ -8,22 +8,16 @@ Verifies:
 6. Production model verification: Rejection of mock, unverified, or fallback models in production mode.
 """
 
-import math
-import pytest
-from decimal import Decimal
 
 from cdm.cognitive.state import (
     GoalNode,
     GoalStatus,
     WorldState,
     ReasoningTrace,
-    Plan,
 )
-from cdm.planning.planning_engine import PlanningEngine, CONTRADICTORY_ACTION_PAIRS
+from cdm.planning.planning_engine import PlanningEngine
 from cdm.world_model.world_model import WorldModel
 from cdm.gate.policy_gate import PolicyGate, ProposedAction, GateDecisionType
-from cdm.cognitive.engine import CognitiveEngine
-from cdm.inference.pipeline import CognitiveDecisionModel
 
 
 # =============================================================================
@@ -274,13 +268,3 @@ def test_goal_lifecycle_status_transitions():
 # 5. Production Model Verification Tests
 # =============================================================================
 
-def test_production_mode_rejects_fallback():
-    """Verify CognitiveEngine in production mode strictly rejects uninitialized or fallback models."""
-    fallback_model = CognitiveDecisionModel()
-    fallback_model.is_fallback = True
-
-    with pytest.raises(RuntimeError, match="Production mode startup failure"):
-        CognitiveEngine(
-            decision_model=fallback_model,
-            production_mode=True,
-        )

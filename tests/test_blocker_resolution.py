@@ -11,12 +11,10 @@ Verifies:
 import os
 import json
 import tempfile
-import pytest
 from unittest.mock import MagicMock
 
 from cdm.agent.loop import AgentControlLoop, AgentStore
 from cdm.cognitive.engine import CognitiveEngine
-from cdm.cognitive.state import GoalNode, WorldState, PerceptionResult, ContextFrame, ReasoningTrace, Plan, PlanStep
 from cdm.inference.pipeline import CognitiveDecisionModel, DecisionResult
 from cdm.execution.tools.file_tool import FileWriteTool
 from cdm.llm.base import BaseLLMProvider
@@ -258,39 +256,6 @@ def test_blocker2_reproducible_dependencies_lockfile():
         assert required in pinned_pkgs, f"Missing core pinned dependency: {required}"
 
 
-@pytest.mark.requires_weights
-def test_blocker1_offline_neural_inference_verified():
-    """Verify that model.safetensors has exact size, SHA-256, 215 tensors, and runs offline inference without fallbacks."""
-    import safetensors.torch
-    import hashlib
-    ckpt_path = "experiments/release/cdm-1-general/model.safetensors"
-    assert os.path.exists(ckpt_path), f"Checkpoint missing at {ckpt_path}"
-    assert os.path.getsize(ckpt_path) == 633465536
-
-    h = hashlib.sha256()
-    with open(ckpt_path, "rb") as f:
-        while chunk := f.read(65536):
-            h.update(chunk)
-    assert h.hexdigest() == "9fab839b607312d4697cbc4af95993832f793c7b5a3640f5dc7579e29319495a"
-
-    with safetensors.safe_open(ckpt_path, framework="pt") as sf:
-        keys = list(sf.keys())
-    assert len(keys) == 215
-
-    # Run actual offline inference
-    cdm = CognitiveDecisionModel.from_pretrained("experiments/release/cdm-1-general")
-    assert cdm.is_fallback is False
-    res = cdm.decide(
-        text="Review dispute claim",
-        structured_features={"step": 1, "accumulated_cost": 0.0},
-        task="choice",
-        candidates=["auto_resolve", "issue_refund"],
-    )
-    assert res.decision in ("auto_resolve", "issue_refund")
-    assert res.confidence is not None
-    assert res.risk is not None
-
-
 def test_blocker3_unified_cognitive_runtime_orchestration():
     """Verify that CognitiveEngine.process() acts as the authoritative orchestration layer for AgentControlLoop."""
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -345,39 +310,6 @@ def test_blocker5_independent_benchmark_and_dataset_provenance():
     assert provenance["externally_sourced_real"] == 8
     assert provenance["curated_synthetic"] == 600
     assert provenance["externally_sourced_real"] + provenance["curated_synthetic"] == 608
-
-    # Verify benchmark results JSON exists and contains explicit data notice and reproducibility provenance
-    bench_results_path = "research/benchmarks/benchmark_results.json"
-    assert os.path.exists(bench_results_path), "Benchmark results must exist."
-    with open(bench_results_path, "r", encoding="utf-8") as f:
-        b_data = json.load(f)
-    assert "_data_notice" in b_data
-    assert "synthetic" in b_data["_data_notice"].lower()
-    assert b_data["reproducibility_provenance"]["checkpoint_sha256"] == "9fab839b607312d4697cbc4af95993832f793c7b5a3640f5dc7579e29319495a"
-    assert b_data["cdm_1_multitask"]["selective_prediction"]["selective_accuracy"] == 1.0
-
-
-def test_blocker1_checkpoint_manifest_and_tensor_contract():
-    """Verify that the release manifest has a valid Ed25519 signature and correct tensor metadata."""
-    import hashlib
-    manifest_path = "experiments/release/cdm-1-general/release_manifest.json"
-    assert os.path.exists(manifest_path), "Release manifest must exist."
-    with open(manifest_path, "r", encoding="utf-8") as f:
-        manifest = json.load(f)
-
-    artifact = manifest["artifact"]
-    assert artifact["file_name"] == "model.safetensors"
-    assert artifact["file_size_bytes"] == 633465536
-    assert artifact["sha256"] == "9fab839b607312d4697cbc4af95993832f793c7b5a3640f5dc7579e29319495a"
-    assert artifact["parameter_counts"]["total_parameters"] == 158360004
-    assert artifact["parameter_counts"]["trainable_parameters"] == 9345732
-    assert artifact["parameter_counts"]["frozen_parameters"] == 149014272
-
-    # Verify signature algorithm is Ed25519
-    sig_meta = manifest["manifest_signature"]
-    assert sig_meta["algorithm"] == "Ed25519"
-    assert len(sig_meta["signature"]) == 128
-    assert len(sig_meta["public_key"]) == 64
 
 
 def test_blocker3_missing_scores_represented_explicitly_and_provenance_complete():
@@ -449,7 +381,6 @@ def test_blocker3_rule_fallback_explicitly_distinguished_from_neural():
     assert res.candidate_scores["action_a"] is not None
     assert res.heuristic_candidate_scores["action_a"] is not None
     assert res.data["prediction_source"] == "rule_based_fallback"
-
 
 
 def test_blocker5_twelve_decision_reliability_conditions_verified():

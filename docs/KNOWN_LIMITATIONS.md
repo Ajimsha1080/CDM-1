@@ -3,22 +3,20 @@
 ## 1. Scope and Architecture Boundaries
 
 1. **Non-AGI / Specialized Domain Decision Engine**:
-   - CDM-1 is a hybrid cognitive decision and control loop system combining neural representation ranking, causal outcome prediction, and deterministic policy gating.
+   - CDM-1 is a decision and control loop system: deterministic rules and policy gating, memory of past decisions, the tenant's own LLM, and a network learned per workflow (shadow only).
    - It is not an Artificial General Intelligence (AGI) and does not possess biological consciousness, intentionality, or unbounded autonomous agency.
-   - Specialized models and decision heads are optimized for operational agent workflows (e.g., triage, customer dispute resolution, infrastructure operations, financial risk bounds).
+   - There is no pretrained neural network. The built-in decision core is rules: its risk, priority and confidence are heuristic and marked uncalibrated (`used_neural_inference: false`).
 
 2. **Dataset Composition Disclosure**:
-   - The in-domain training, validation, and test datasets currently consist of **308 records**, of which **300 records (97.4%)** are curated high-fidelity synthetic simulations and **8 records (2.6%)** are externally sourced real production traces (LendingClub 2018, SRE incident postmortems, dispute records).
-   - The **8 held-out test scenarios** are derived from institutional guidelines (Emergency Severity Index triage, OFAC/FinCEN compliance) and represent guideline-derived benchmarks rather than live production telemetry.
-   - Performance claims on held-out benchmarks reflect adherence to institutional decision trees and synthetic validation distributions.
+   - `research/datasets/` holds 308 training records, 97.4% synthetic. They are used only for engine comparisons (`research/benchmarks/compare_engines.py`); no shipped network is trained on them.
 
-3. **Domains Beyond Customer Support**:
-   - Other domains run through tenant-defined domain packs (`/v1/workflows`): rules, policy, memory of past decisions and a person decide. The neural model is trained only on customer-support data. It abstains (`out_of_domain`) when a caller names a domain outside its vocabulary; unfamiliar fields alone do not trigger this, so callers in other domains should pass `domain`. Domain packs do not use the neural model. Instead each workflow can train its own general network on its decided cases (`/v1/workflows/{name}/neural`); it runs in shadow mode only, is shown and measured, and never changes a proposal. With few cases it learns little.
+3. **Domains and Learning**:
+   - Every domain runs through tenant-defined domain packs (`/v1/workflows`): rules, policy, memory of past decisions and a person decide. Each workflow can train its own network on its decided cases (`/v1/workflows/{name}/neural`); it runs in shadow mode only, is shown and measured, and never changes a proposal. With few cases it learns little, and until a workflow has real decisions there is nothing to learn from.
+   - Without a loaded text encoder the network reads hashed words, not meaning: it learns wording it has seen, and can miss new phrasings.
    - Each workflow starts at autonomy level 0 (shadow). Levels are reported only; no workflow acts without a person.
    - Meaning-based matching of past cases (`CDM_SEMANTIC_PRECEDENTS=1`) is opt-in and not yet measured against wording-based matching.
 
 4. **External LLM Dependency for General Language Reasoning**:
-   - CDM-1 uses specialized neural networks (`choice_head`, `outcome_head`, `risk_head` on ModernBERT-base) for decision ranking, outcome prediction, and risk calibration.
    - For unstructured open-domain dialogue or freeform text synthesis, CDM-1 uses the tenant's own OpenAI-compatible LLM, or the server's Groq model (`openai/gpt-oss-120b` by default). How well an LLM reads a domain's messages is measured per tenant with `POST /v1/workflows/{name}/llm-check`.
    - In offline environments where no external LLM API or local LLM server is accessible, autonomous plan proposal generation relies on pre-compiled tool schemas and structured cognitive templates.
 

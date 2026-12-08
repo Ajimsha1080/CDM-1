@@ -324,15 +324,3 @@ def test_context_engine_exact_tenant_session_matching():
 # 4. READINESS ENDPOINT SHA-256 VERIFICATION
 # =========================================================================
 
-def test_readiness_sha256_verification():
-    """Validates that /v1/ready verifies checkpoint SHA-256 against release_manifest.json."""
-    with TestClient(app) as client:
-        resp = client.get("/v1/ready")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["status"] == "ready"
-        assert data["model_loaded"] is True
-        assert data["weights_verified"] is True
-        assert "weights_sha256" in data
-        assert len(data["weights_sha256"]) == 64
-        assert data["weights_sha256"] == "9fab839b607312d4697cbc4af95993832f793c7b5a3640f5dc7579e29319495a"

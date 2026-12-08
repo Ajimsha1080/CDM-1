@@ -19,7 +19,6 @@ cognitive decisions and safety statuses, and properly handle 14 key interaction 
 
 import pytest
 
-pytestmark = pytest.mark.requires_weights
 import os
 import tempfile
 import time

@@ -1,90 +1,19 @@
-"""Regression tests for the neural-layer fixes and the optional LLM layer."""
+"""Regression tests for the optional LLM layer and related fixes (the trained network's tests went with it)."""
 
 import json
 
 import pytest
-import torch
 
 from cdm.cognitive.engine import CognitiveEngine
 from cdm.cognitive.llm_layer import LLMCognition
 from cdm.config.feature_schema import FeatureSchema
 from cdm.inference.pipeline import CognitiveDecisionModel
 from cdm.llm.local_provider import MockLLMProvider
-from cdm.models.cdm_model import CDMModel
 
 
 class _Canned(MockLLMProvider):
     def __init__(self, payload):
         super().__init__(response_canned=json.dumps(payload))
-
-
-class _Net:
-    class config:
-        class language_encoder:
-            max_seq_length = 8
-
-    def to(self, _):
-        return self
-
-    def eval(self):
-        return self
-
-    def __call__(self, **kwargs):
-        one = torch.tensor([0.95])
-        return {
-            "decision": {
-                "binary_prediction": torch.tensor([1]), "binary_confidence": one, "abstain": torch.tensor([False]),
-                "decision_score": one, "priority_prediction": torch.tensor([1]),
-                "candidate_uncertainty": torch.tensor([0.9]), "predictive_uncertainty": torch.tensor([0.1]),
-            },
-            "predictive": {
-                "estimated_risk": torch.tensor([0.1]), "binary_outcome_logits": torch.tensor([[0.0]]),
-                "numeric_outcome": torch.tensor([[1.0]]), "candidate_estimated_risk": torch.tensor([[[0.8], [0.2]]]),
-            },
-            "candidates": {
-                "abstained": torch.tensor([False]), "selected_candidate_idx": torch.tensor([0]),
-                "choice_probabilities": torch.tensor([[0.6, 0.4]]),
-            },
-        }
-
-
-@pytest.fixture
-def model():
-    seen = []
-
-    def tok(x, **k):
-        seen.append(x)
-        n = len(x) if isinstance(x, list) else 1
-        return {"input_ids": torch.ones((n, 8), dtype=torch.long), "attention_mask": torch.ones((n, 8), dtype=torch.long)}
-
-    m = CognitiveDecisionModel(model=_Net(), tokenizer=tok, device="cpu")
-    m.seen = seen
-    return m
-
-
-def test_choice_confidence_is_the_lower_head_and_uncalibrated(model):
-    res = model.decide("x", task="choice", candidates=["a", "b"]).to_dict()
-    assert res["confidence"] == pytest.approx(0.6)
-    assert res["calibrated"] is False
-    assert model.decide("x", task="binary").to_dict()["confidence"] == pytest.approx(0.95)
-
-
-def test_per_candidate_risk_and_uncertainty_are_reported(model):
-    res = model.decide("x", task="choice", candidates=["a", "b"]).to_dict()
-    assert res["candidate_risks"] == {"a": 0.8, "b": 0.2}
-    assert res["candidate_uncertainty"] == 0.9
-
-
-def test_candidate_descriptions_reach_the_tokenizer(model):
-    model.decide("x", task="choice", candidates=["a", "b"], candidate_descriptions={"a": "refund: give money back"})
-    assert model.seen[-1] == ["refund: give money back", "b"]
-
-
-def test_choice_entropy_is_normalized_over_permitted_candidates():
-    f = CDMModel._normalized_choice_entropy
-    assert f(torch.tensor([[0.5, 0.5, 0.0]]), torch.tensor([[1.0, 1.0, 0.0]])).item() == pytest.approx(1.0, abs=1e-4)
-    assert f(torch.tensor([[1.0, 0.0]])).item() == pytest.approx(0.0, abs=1e-4)
-    assert f(torch.tensor([[0.0, 0.0]])).item() == 0.0
 
 
 def test_every_training_domain_has_its_own_index():
@@ -206,20 +135,6 @@ def test_pricing_for_current_and_unknown_models(monkeypatch):
     assert m.calculate_cost("openai/gpt-oss-20b", 10**6, 0) == 0.17
     # Unknown models are charged the highest listed price, so cost limits are never under-counted
     assert m.calculate_cost("some-unknown-model", 10**6, 10**6) == 0.80 + 4.00
-
-
-def test_weights_load_incrementally_and_reject_mismatch(tmp_path):
-    from safetensors.torch import save_file
-
-    net = torch.nn.Linear(2, 2)
-    path = str(tmp_path / "w.safetensors")
-    save_file({"weight": torch.ones(2, 2), "extra": torch.ones(1)}, path)
-    res = CDMModel._load_weights_incrementally(net, path)
-    assert (res.missing_keys, res.unexpected_keys) == (["bias"], ["extra"])
-    assert torch.equal(net.weight.detach(), torch.ones(2, 2))
-    save_file({"weight": torch.ones(3, 2)}, path)
-    with pytest.raises(RuntimeError, match="size mismatch"):
-        CDMModel._load_weights_incrementally(net, path)
 
 
 def test_interrupted_approval_is_failed_not_rerun(tmp_path):

@@ -13,33 +13,6 @@ from scripts.check_no_skips import check_no_skips
 from api.main import app, KEY_MANAGER
 
 
-def test_lfs_pointer_and_undersized_weights_handling():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        weights_path = os.path.join(tmpdir, "model.safetensors")
-        # 1. Git LFS pointer file
-        with open(weights_path, "wb") as f:
-            f.write(b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 633465536\n")
-
-        # Production -> clear error
-        with pytest.raises(ValueError, match="Git LFS pointer"):
-            CognitiveDecisionModel.from_pretrained(tmpdir, allow_fallback=False)
-
-        # Development -> rule fallback with calibrated=False and mode="rule_fallback"
-        fb = CognitiveDecisionModel.from_pretrained(tmpdir, allow_fallback=True)
-        assert fb.is_fallback is True
-        res = fb.decide(text="Assess refund risk", task="binary")
-        assert res.calibrated is False
-        assert res.mode == "rule_fallback"
-        assert res.to_dict()["calibrated"] is False
-        assert res.to_dict()["mode"] == "rule_fallback"
-
-        # 2. Undersized file
-        with open(weights_path, "wb") as f:
-            f.write(b"tiny")
-        with pytest.raises(ValueError, match="undersized"):
-            CognitiveDecisionModel.from_pretrained(tmpdir, allow_fallback=False)
-
-
 def test_mock_llm_provider_compatible_with_agent_loop():
     from cdm.llm.base import LLMMessage
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -59,12 +32,6 @@ def test_mock_llm_provider_compatible_with_agent_loop():
         assert stepped.step_count == 1
         assert stepped.history[0]["tool"] == "read_file"
         assert stepped.history[0]["success"] is True
-
-
-def test_train_multitask_imports_cleanly():
-    import importlib
-    mod = importlib.import_module("research.training.train_multitask")
-    assert hasattr(mod, "cache_multitask_examples")
 
 
 def test_check_no_skips_fails_on_error_failure_and_skip():

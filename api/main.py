@@ -42,10 +42,6 @@ from cdm.context.session_manager import SessionManager
 from cdm.retrieval.document_extractor import TenantDocumentManager
 from cdm.security.approval import ActionApproval
 from cdm.config.env import get_env, is_production_env, get_cors_origins
-from cdm.security.manifest_verification import (
-    verify_checkpoint_authenticity,
-    SecurityVerificationError,
-)
 
 # Structured Logging Configuration
 logging.basicConfig(
@@ -397,31 +393,9 @@ async def lifespan(app: FastAPI):
     )
 
     is_prod = is_production_env()
-    model_path = os.environ.get("CDM_MODEL_PATH", "experiments/release/cdm-1-general")
-    if not os.path.exists(model_path):
-        model_path = "experiments/checkpoints/cdm-1-general"
-
-    logger.info(f"Loading CDM-1 Model from {model_path} (production_mode={is_prod})...")
+    logger.info(f"Starting the CDM decision core (rules; production_mode={is_prod})...")
     try:
-        runtime_model = CognitiveDecisionModel.from_pretrained(
-            model_path,
-            allow_fallback=not is_prod,
-            production_mode=is_prod,
-        )
-        if is_prod:
-            if getattr(runtime_model, "is_fallback", False) or runtime_model is None:
-                raise RuntimeError("CRITICAL PRODUCTION FAILURE: Model loaded in fallback mode during production startup.")
-            auth_check = verify_checkpoint_authenticity(model_path)
-            if auth_check.get("status") != "authenticated":
-                raise RuntimeError(f"CRITICAL PRODUCTION FAILURE: Checkpoint authenticity check failed: {auth_check}")
-            smoke_res = runtime_model.decide(
-                text="Production startup smoke test.",
-                structured_features={"domain": 0, "urgency_level": 1},
-                candidates=["act_pass", "act_verify"],
-                task="choice",
-            )
-            if not getattr(smoke_res, "used_neural_inference", False):
-                raise RuntimeError("CRITICAL PRODUCTION FAILURE: Production startup smoke test did not execute neural weights.")
+        runtime_model = CognitiveDecisionModel()
 
         engine_name = os.environ.get("CDM_DECISION_ENGINE", "auto").strip().lower()
         replacement = (
@@ -454,15 +428,12 @@ async def lifespan(app: FastAPI):
         abandoned = runtime_agent_loop.store.fail_abandoned_decisions()
         if abandoned:
             logger.error(f"{abandoned} agent run(s) were interrupted while executing an approved action.")
-        if getattr(runtime_model, "is_fallback", False):
-            logger.warning("CDM-1 Model initialized in deterministic rule-based fallback mode (weights absent).")
-        else:
-            logger.info("CDM-1 Model and Cognitive Engine loaded successfully and verified for production inference.")
+        logger.info("CDM decision core and cognitive engine started.")
     except Exception as e:
         model_load_error = str(e)
-        logger.critical(f"FATAL: Failed to load CDM-1 model: {e}", exc_info=True)
+        logger.critical(f"FATAL: Failed to start the CDM engine: {e}", exc_info=True)
         if is_prod:
-            raise RuntimeError(f"CRITICAL PRODUCTION FAILURE: CDM-1 model failed to load at startup: {e}")
+            raise RuntimeError(f"CRITICAL PRODUCTION FAILURE: CDM engine failed to start: {e}")
     yield
 
 
@@ -611,80 +582,15 @@ def health_check():
     }
 
 
-VERIFIED_CHECKPOINT_HASH: Optional[str] = None
-
-
-def _verify_checkpoint_integrity(model_path: str, weights_path: str) -> str:
-    """Verifies that model.safetensors matches the trusted SHA-256 and signed release_manifest.json."""
-    global VERIFIED_CHECKPOINT_HASH
-    if VERIFIED_CHECKPOINT_HASH is not None:
-        return VERIFIED_CHECKPOINT_HASH
-
-    try:
-        auth_info = verify_checkpoint_authenticity(model_path, verify_signature=True)
-        VERIFIED_CHECKPOINT_HASH = auth_info["sha256"]
-        return VERIFIED_CHECKPOINT_HASH
-    except SecurityVerificationError as err:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Checkpoint authenticity failure: {err}",
-        )
-    except Exception as err:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Checkpoint verification error: {err}",
-        )
-
-
 @app.get("/v1/ready")
 def readiness_check():
-    """Readiness probe checking model initialization, weights presence or fallback status, and SHA-256 manifest integrity."""
-    if runtime_model is None:
+    """Readiness probe: the decision core and cognitive engine are up."""
+    if runtime_model is None or runtime_cognitive_engine is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Model runtime not ready: {model_load_error or 'Initializing'}",
+            detail=f"Engine not ready: {model_load_error or 'Initializing'}",
         )
-
-    is_prod = is_production_env()
-    if getattr(runtime_model, "is_fallback", False):
-        if is_prod:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Production readiness check failed: rule-based fallback mode is active in production.",
-            )
-        return {
-            "status": "ready",
-            "model_loaded": True,
-            "mode": "rule_based_fallback",
-            "weights_verified": False,
-            "manifest_signature_verified": False,
-            "weights_sha256": None,
-            "parameters": "0",
-            "timestamp": time.time(),
-        }
-
-    model_path = os.environ.get("CDM_MODEL_PATH", "experiments/release/cdm-1-general")
-    if not os.path.exists(model_path):
-        model_path = "experiments/checkpoints/cdm-1-general"
-    weights_path = os.path.join(model_path, "model.safetensors")
-    if not os.path.exists(weights_path):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Checkpoint weights missing at {weights_path}",
-        )
-
-    verified_hash = _verify_checkpoint_integrity(model_path, weights_path)
-
-    return {
-        "status": "ready",
-        "model_loaded": True,
-        "mode": "neural",
-        "weights_verified": True,
-        "manifest_signature_verified": True,
-        "weights_sha256": verified_hash,
-        "parameters": "158M",
-        "timestamp": time.time(),
-    }
+    return {"status": "ready", "decision_core": "rules", "timestamp": time.time()}
 
 
 @app.get("/v1/version")
@@ -692,8 +598,8 @@ def version_info():
     return {
         "service": "CDM-1 Commercial Decision API",
         "version": __version__,
-        "architecture": "Hybrid Neural Cognitive Decision Model",
-        "framework": "PyTorch + Transformers",
+        "architecture": "Decision workflows: rules, memory, the tenant's LLM, and per-workflow networks (shadow)",
+        "framework": "FastAPI + PyTorch",
     }
 
 
@@ -702,21 +608,21 @@ def list_models(tenant: Dict[str, str] = Depends(authenticate_and_rate_limit)):
     model_entries = [
         {
             "id": "cdm-1",
-            "name": "CDM-1 General Operational Decision Model",
+            "name": "CDM-1 decision engine (rules core; networks are learned per workflow)",
             "object": "model",
             "created": 1794944000,
             "owned_by": "cdm-organization",
-            "parameters": "158M",
+            "parameters": None,
             "tasks": ["binary", "choice", "score", "priority", "risk", "predict", "chat"],
             "status": "active",
         },
         {
             "id": "cdm-1-general",
-            "name": "CDM-1 General Operational Decision Model",
+            "name": "CDM-1 decision engine (rules core; networks are learned per workflow)",
             "object": "model",
             "created": 1794944000,
             "owned_by": "cdm-organization",
-            "parameters": "158M",
+            "parameters": None,
             "tasks": ["binary", "choice", "score", "priority", "risk", "predict", "chat"],
             "status": "active",
         },
@@ -1607,7 +1513,7 @@ _REFUND_READER: Dict[str, Any] = {}
 
 
 def get_refund_reader() -> Optional[Any]:
-    """The experimental refund reader, only when CDM_REFUND_READER names its folder. It shares the loaded text encoder."""
+    """The experimental refund reader, only when CDM_REFUND_READER names its folder. It needs its own encoder."""
     path = os.environ.get("CDM_REFUND_READER", "").strip()
     if not path:
         return None
@@ -1616,11 +1522,13 @@ def get_refund_reader() -> Optional[Any]:
     if path not in _REFUND_READER:
         from cdm.workflows.refund_reader import RefundReader
 
-        encoder = getattr(getattr(runtime_model, "model", None), "language_encoder", None)
-        transformer, tokenizer = getattr(encoder, "transformer", None), getattr(runtime_model, "tokenizer", None)
-        if transformer is None or tokenizer is None:
-            raise HTTPException(status_code=503, detail="The refund reader needs the loaded text encoder.")
-        _REFUND_READER[path] = RefundReader.load(path, transformer, tokenizer)
+        try:
+            reader = RefundReader.load(path, None, None)
+        except (ValueError, OSError) as e:
+            raise HTTPException(status_code=503, detail=f"The refund reader could not be loaded: {e}")
+        if getattr(reader, "transformer", None) is None:
+            raise HTTPException(status_code=503, detail="This refund reader has no text encoder of its own.")
+        _REFUND_READER[path] = reader
     return _REFUND_READER[path]
 
 
@@ -2061,11 +1969,6 @@ def get_diagnostics(tenant: Dict[str, str] = Depends(authenticate_and_rate_limit
     import platform
 
     is_prod = is_production_env()
-    model_path = os.environ.get("CDM_MODEL_PATH", "experiments/release/cdm-1-general")
-    if not os.path.exists(model_path):
-        model_path = "experiments/checkpoints/cdm-1-general"
-    weights_path = os.path.join(model_path, "model.safetensors")
-    manifest_path = os.path.join(model_path, "release_manifest.json")
 
     return {
         "runtime": {
@@ -2077,12 +1980,8 @@ def get_diagnostics(tenant: Dict[str, str] = Depends(authenticate_and_rate_limit
         },
         "model": {
             "initialized": runtime_model is not None,
-            "mode": "rule_based_fallback" if getattr(runtime_model, "is_fallback", False) else "neural",
-            "is_fallback": getattr(runtime_model, "is_fallback", False),
-            "parameters": "158M" if not getattr(runtime_model, "is_fallback", False) else "0",
-            "weights_exist": os.path.exists(weights_path),
-            "manifest_exist": os.path.exists(manifest_path),
-            "weights_sha256": VERIFIED_CHECKPOINT_HASH,
+            "mode": "rules",
+            "general_network": "per workflow, shadow only (/v1/workflows/{name}/neural)",
             "has_load_error": model_load_error is not None,
         },
         "databases": {

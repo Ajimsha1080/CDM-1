@@ -11,37 +11,9 @@ from cdm.cognitive.engine import CognitiveEngine
 from cdm.execution.audit import AuditTrailManager
 from cdm.execution.tools.file_tool import validate_sandbox_root
 from cdm.gate.policy_gate import GateDecisionType, PolicyGate, ProposedAction
-from cdm.learning.feedback import FeedbackCollector, FeedbackEvent
 from cdm.memory.embedder import SemanticMemoryEmbedder
 from cdm.synthesis.document_retriever import DocumentKnowledgeRetriever
 from research.benchmarks.compare_engines import run_comparison
-from research.training.train_decision import load_and_merge_training_data
-
-
-def test_1_retrain_merges_staged_feedback_into_training_data(tmp_path):
-    db_path = tmp_path / "fb.db"
-    collector = FeedbackCollector(db_path=str(db_path))
-    collector.record_feedback(
-        FeedbackEvent(
-            tenant_id="t1",
-            decision_id="dec_fb_1",
-            predicted_decision={"decision": "auto_resolve", "text": "Verified feedback sample"},
-            predicted_outcome={"binary_outcome_probability": 0.9},
-            verified_actual_outcome={"monetary_value_usd": 25.0},
-            decision_success=True,
-            discrepancy_score=0.0,
-            review_status="verified",
-            reviewer_id="auditor_1",
-        )
-    )
-    staged_path = tmp_path / "staged.jsonl"
-    staged = collector.stage_feedback_dataset(str(staged_path), min_events=1)
-    assert staged["staged"] is True
-
-    base_only = load_and_merge_training_data("research/datasets/train.jsonl", staged_feedback_path=None)
-    merged = load_and_merge_training_data("research/datasets/train.jsonl", staged_feedback_path=str(staged_path))
-    assert len(merged) == len(base_only) + 1
-    assert merged[-1].example_id.startswith("FB-")
 
 
 def test_2_embedder_full_768_dim_and_document_retriever_uses_embedder():
@@ -98,7 +70,7 @@ def test_3_world_model_trains_from_audit_trail_at_startup(tmp_path, monkeypatch)
     assert sim.environment_metrics["load"] < 0.5
 
 
-def test_4_and_5_compare_engines_skips_missing_neural_and_reports_distinct_cases(tmp_path):
+def test_4_and_5_compare_engines_reports_distinct_cases(tmp_path):
     report = run_comparison(
         train_path="research/datasets/train.jsonl",
         test_path="research/datasets/test.jsonl",
@@ -106,7 +78,6 @@ def test_4_and_5_compare_engines_skips_missing_neural_and_reports_distinct_cases
     )
     assert report["sample_size"] == 200
     assert report["distinct_sample_size"] >= 60
-    assert report["engines"]["cdm_neural"]["status"] == "unavailable"
     for k in ("logistic_regression", "gradient_boosting", "rule_fallback"):
         assert report["engines"][k]["n"] == 200
         assert report["distinct_engines"][k]["n"] >= 60

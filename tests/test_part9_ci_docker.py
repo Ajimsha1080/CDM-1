@@ -37,9 +37,8 @@ def test_ci_uses_bearer_auth_and_lfs_checkout():
     assert "lfs: true" in ci_text
 
 
-def test_dockerfile_caches_backbone_and_sets_entrypoint():
+def test_dockerfile_sets_entrypoint():
     dockerfile_text = Path("Dockerfile").read_text(encoding="utf-8")
-    assert "scripts/cache_backbone.py" in dockerfile_text
     assert "scripts/docker_entrypoint.py" in dockerfile_text
     assert "ENTRYPOINT" in dockerfile_text
 

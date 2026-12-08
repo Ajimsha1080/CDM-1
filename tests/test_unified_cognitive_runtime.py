@@ -10,47 +10,32 @@ Perception -> Context -> Memory (Episodic, Semantic, Procedural, Working)
 """
 
 import os
-import time
 import json
 import tempfile
 import threading
-from pathlib import Path
 import pytest
 
-pytestmark = pytest.mark.requires_weights
 
 from cdm.cognitive.state import (
     PerceptionResult,
     ContextFrame,
-    WorkingMemoryState,
     WorldState,
     ReasoningTrace,
-    Plan,
     GoalNode,
-    CognitiveEngineResult,
 )
 from cdm.cognitive.engine import CognitiveEngine
 from cdm.world_model.world_model import WorldModel
-from cdm.causal.causal_engine import (
-    CausalEngine,
-    AssociationType,
-    CounterfactualQuery,
-)
 from cdm.reasoning.reasoning_engine import ReasoningEngine
 from cdm.planning.planning_engine import PlanningEngine
-from cdm.memory.storage import SQLiteMemoryStorage
-from cdm.memory.episodic import EpisodicMemory, MemoryRecord
-from cdm.memory.semantic import SemanticMemory, PolicyRule
-from cdm.memory.procedural import ProceduralMemory, OperationalProcedure
+from cdm.memory.semantic import PolicyRule
+from cdm.memory.procedural import OperationalProcedure
 from cdm.inference.pipeline import CognitiveDecisionModel, DecisionResult
 from cdm.gate.policy_gate import PolicyGate, ProposedAction, GateDecisionType
-from cdm.execution.tools.file_tool import FileWriteTool, FileReadTool
-from cdm.execution.tools.engineering_tools import FileCreateTool, EnhancedFileReadTool
 from cdm.execution.verifier import OutcomeVerifier, VerificationSpec
 from cdm.learning.feedback import FeedbackCollector
 from cdm.learning.adaptation import AdaptationGatekeeper
-from cdm.agent.loop import AgentControlLoop, AgentStore, AgentActionProposal
-from cdm.llm.base import BaseLLMProvider, LLMMessage, LLMResponse
+from cdm.agent.loop import AgentControlLoop, AgentStore
+from cdm.llm.base import BaseLLMProvider
 
 MODEL_PATH = "experiments/release/cdm-1-general"
 
@@ -76,10 +61,7 @@ class MockLLMProvider(BaseLLMProvider):
 @pytest.fixture(scope="module")
 def neural_model():
     """Loads genuine trained CDM-1 model checkpoint once for tests requiring real neural inference."""
-    safetensors_file = os.path.join(MODEL_PATH, "model.safetensors")
-    if not os.path.exists(safetensors_file):
-        raise FileNotFoundError(f"Model checkpoint required: {safetensors_file}")
-    return CognitiveDecisionModel.from_pretrained(model_name_or_path=MODEL_PATH, local_files_only=True)
+    return CognitiveDecisionModel()
 
 
 # =========================================================================
@@ -570,12 +552,6 @@ def test_runtime_state_survives_pause_and_resume():
 # =========================================================================
 # Scenario 15: Missing checkpoints cause explicit production failures
 # =========================================================================
-def test_missing_checkpoints_fail_explicitly():
-    with pytest.raises(FileNotFoundError, match="Model weights not found"):
-        CognitiveDecisionModel.from_pretrained(
-            model_name_or_path="non/existent/path/cdm_missing_weights",
-            allow_fallback=False,  # Production mode
-        )
 
 
 # =========================================================================

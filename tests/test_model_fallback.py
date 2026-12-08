@@ -2,9 +2,7 @@
 
 import os
 import tempfile
-import pytest
 from cdm.inference.pipeline import CognitiveDecisionModel
-from cdm.security.manifest_verification import SecurityVerificationError
 
 
 def test_optional_model_fallback_when_weights_absent():
@@ -40,22 +38,6 @@ def test_optional_model_fallback_when_weights_absent():
         assert res_choice.candidate_scores["block_account"] == 0.0
 
 
-def test_tampered_weights_refused_before_loading():
-    """Verify that if model.safetensors is corrupted or tampered, it is strictly refused before loading."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        # Create a bogus release_manifest.json with fake hash
-        manifest_path = os.path.join(tmpdir, "release_manifest.json")
-        weights_path = os.path.join(tmpdir, "model.safetensors")
-
-        # Create dummy weights
-        with open(weights_path, "wb") as f:
-            f.write(b"corrupted_or_tampered_weights_data_here")
-
-        # Without a valid manifest or matching signature/hash, loading must fail
-        with pytest.raises((SecurityVerificationError, FileNotFoundError, Exception)):
-            CognitiveDecisionModel.from_pretrained(tmpdir, allow_fallback=False)
-
-
 def test_software_only_api_startup_and_functionality_without_weights():
     """Verify that in software-only mode, the FastAPI REST API starts cleanly without weights,
     reports ready in fallback mode, and processes decision requests."""
@@ -82,8 +64,7 @@ def test_software_only_api_startup_and_functionality_without_weights():
                 assert r_ready.status_code == 200
                 ready_data = r_ready.json()
                 assert ready_data["status"] == "ready"
-                assert ready_data["mode"] == "rule_based_fallback"
-                assert ready_data["weights_verified"] is False
+                assert ready_data["decision_core"] == "rules"
 
                 # 3. Verify authenticated decision endpoint operates without neural weights
                 headers = {"Authorization": f"Bearer {test_key}"}

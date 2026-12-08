@@ -973,7 +973,10 @@ class AgentControlLoop:
                     # Plan alignment bonus: prioritize the planned step if the run had an established active plan
                     c_plan_bonus = 0.35 if (had_active_plan_before_step and planned_action_name and c_name == planned_action_name) else (0.05 if (planned_action_name and c_name == planned_action_name) else 0.0)
                     c_proposed_bonus = 0.10 if (c_name == proposed.tool) else 0.0
-                    composite_score = (c_effective_score * (cog_result.confidence or 0.85)) - (c_risk * 0.4) + c_plan_bonus + c_proposed_bonus
+                    # Recovery: an action that just failed is not retried ahead of an alternative
+                    last_step = run.history[-1] if run.history else None
+                    c_failure_penalty = 0.5 if (last_step and last_step.get("tool") == c_name and last_step.get("success") is False) else 0.0
+                    composite_score = (c_effective_score * (cog_result.confidence or 0.85)) - (c_risk * 0.4) + c_plan_bonus + c_proposed_bonus - c_failure_penalty
                     ranked_candidates.append((composite_score, cand, c_neural, c_heuristic, c_risk, c_used_neural))
                     alternatives_evaluated.append({
                         "action": c_name,

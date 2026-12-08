@@ -79,3 +79,6 @@ next-env.d.ts
 
 # Fine-tuned reader encoders are large and rebuilt by scripts/finetune_refund_reader.py
 experiments/refund_reader_finetuned/encoder/
+
+# The removed customer-support network release (kept locally only)
+experiments/release/

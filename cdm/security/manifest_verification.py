@@ -244,7 +244,7 @@ def verify_release_manifest_mode(
     release_dir: str,
     mode: str = "full_model",
     trusted_public_key_hex: Optional[str] = None,
-    verify_offline_inference: bool = True,
+    verify_offline_inference: bool = False,  # kept for callers; there is no network to load any more
 ) -> Dict[str, Any]:
     """Verification with two explicit modes:
     Mode A ('software_only'):
@@ -353,20 +353,6 @@ def verify_release_manifest_mode(
             raise SecurityVerificationError(
                 f"Incompatible tensor architecture: expected 215 tensor keys, found {len(keys)} keys."
             )
-
-        # Offline inference test
-        if verify_offline_inference:
-            from cdm.inference.pipeline import CognitiveDecisionModel
-            model = CognitiveDecisionModel.from_pretrained(release_dir, local_files_only=True)
-            if getattr(model, "is_fallback", False):
-                raise SecurityVerificationError("Offline model loading returned fallback instead of trained weights.")
-            test_res = model.decide(
-                text="Verification dispute claim test",
-                structured_features={"monetary_value_usd": 100.0, "urgency_level": "medium"},
-                task="binary",
-            )
-            if test_res.decision not in ("YES", "NO", "APPROVE", "REJECT", "ABSTAIN"):
-                raise SecurityVerificationError(f"Unexpected decision output: {test_res.decision}")
 
     return {
         "status": "authenticated",

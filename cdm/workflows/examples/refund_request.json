@@ -1,0 +1,65 @@
+{
+  "name": "refund_request",
+  "title": "Refund requests",
+  "description": "A customer asks for money back. The business's own records give the amount, days since delivery and earlier refunds. The same rules as the built-in /v1/refunds workflow, written as a pack.",
+  "questions": {
+    "wants_refund": "Does the customer ask for money back?",
+    "item_problem": "Does the customer say the item was damaged, wrong, faulty or never arrived?",
+    "proof_offered": "Does the customer say they attached or can send proof (photo, receipt, tracking)?"
+  },
+  "records": {
+    "amount": {"type": "number", "minimum": 0, "description": "Order amount"},
+    "days_since_delivery": {"type": "integer", "minimum": 0},
+    "refunds_last_year": {"type": "integer", "minimum": 0, "description": "Refunds this customer got in the last 12 months"}
+  },
+  "policy": {
+    "refund_window_days": {"type": "integer", "minimum": 0, "default": 30},
+    "max_refund_amount": {"type": "number", "minimum": 0, "default": 100},
+    "proof_required_above": {"type": "number", "minimum": 0, "default": 25},
+    "max_refunds_last_year": {"type": "integer", "minimum": 0, "default": 3},
+    "problem_required": {"type": "boolean", "default": true}
+  },
+  "actions": ["issue_refund", "decline_refund"],
+  "rules": [
+    {"when": {"all": [{"fact": "item_problem", "is": "yes"}, {"text_has": [
+        "nothing is wrong", "nothing was wrong", "nothing wrong", "nothing is broken", "nothing is damaged",
+        "no damage", "no defect", "no fault", "no problem with it", "no complaint",
+        "not broken", "not damaged", "not faulty", "not defective", "isn't broken", "wasn't broken",
+        "isn't damaged", "wasn't damaged", "is fine", "was fine", "it's fine", "all fine", "is perfect",
+        "works fine", "works well", "works perfectly", "arrived intact", "changed my mind", "change my mind",
+        "it still works", "it works", "as described", "as expected", "as ordered", "is correct", "was correct"]}]},
+     "action": "human_review", "reason": "The message may both deny and report a problem."},
+    {"when": {"all": [{"fact": "item_problem", "is": "yes"}, {"text_has": [
+        "sister's", "brother's", "friend's", "mother's", "mom's", "mum's", "father's", "dad's", "wife's",
+        "husband's", "son's", "daughter's", "neighbor's", "neighbour's", "cousin's", "colleague's", "partner's",
+        "boss's", "roommate's", "flatmate's", "someone else's", "somebody else's", "another customer's",
+        "another person's", "not mine"]}]},
+     "action": "human_review", "reason": "The message mentions someone else's item; the problem may not be with this order."},
+    {"when": {"all": [{"fact": "wants_refund", "is": "yes"}, {"text_has": [
+        "don't want a refund", "do not want a refund", "dont want a refund", "don't need a refund",
+        "do not need a refund", "don't want my money back", "do not want my money back", "no refund needed",
+        "no refund necessary", "no refund required", "no refund please", "not asking for a refund",
+        "not looking for a refund", "no need to refund", "never asked for a refund", "don't refund", "do not refund"]}]},
+     "action": "human_review", "reason": "The message may both turn down and ask for a refund."},
+    {"when": {"fact": "wants_refund", "is": "no"}, "action": "human_review",
+     "reason": "The customer is not asking for a refund."},
+    {"when": {"record": "days_since_delivery", "op": ">", "policy": "refund_window_days"}, "action": "decline_refund",
+     "reason": "{record.days_since_delivery} days since delivery exceeds the {policy.refund_window_days}-day window."},
+    {"when": {"all": [{"policy": "problem_required", "op": "==", "value": true}, {"fact": "item_problem", "is": "no"}]},
+     "action": "decline_refund", "reason": "No problem with the item is reported, and the policy requires one."},
+    {"when": {"record": "amount", "op": ">", "policy": "max_refund_amount"}, "action": "human_review",
+     "reason": "Amount {record.amount} exceeds the {policy.max_refund_amount} limit."},
+    {"when": {"record": "refunds_last_year", "op": ">", "policy": "max_refunds_last_year"}, "action": "human_review",
+     "reason": "{record.refunds_last_year} refunds in the last year exceeds {policy.max_refunds_last_year}."},
+    {"when": {"any": [
+        {"missing": "amount"}, {"missing": "days_since_delivery"}, {"missing": "refunds_last_year"},
+        {"fact": "wants_refund", "is": "unknown"},
+        {"all": [{"policy": "problem_required", "op": "==", "value": true}, {"fact": "item_problem", "is": "unknown"}]},
+        {"all": [{"record": "amount", "op": ">", "policy": "proof_required_above"}, {"not": {"fact": "proof_offered", "is": "yes"}}]}]},
+     "action": "request_info", "reason": "Needed before a refund can be proposed."},
+    {"when": {"fact": "wants_refund", "is": "yes"}, "action": "issue_refund",
+     "reason": "Within the {policy.refund_window_days}-day window and the {policy.max_refund_amount} limit; required facts are present."}
+  ],
+  "default_action": "human_review",
+  "default_reason": "No rule matched this case; a person decides."
+}

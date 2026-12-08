@@ -82,3 +82,5 @@ experiments/refund_reader_finetuned/encoder/
 
 # The removed customer-support network release (kept locally only)
 experiments/release/
+# The removed refund reader's saved heads (kept locally only)
+experiments/refund_reader_*/

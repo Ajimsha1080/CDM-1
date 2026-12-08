@@ -26,8 +26,11 @@ curl -X POST $CDM/v1/tenant/llm/check -H "Authorization: Bearer $APPROVER_KEY"
 ## 2. Define your workflow as a domain pack
 
 Start from an example: `GET /v1/workflows/examples` returns
-[`loan_hardship`](../cdm/workflows/examples/loan_hardship.json) and
-[`access_request`](../cdm/workflows/examples/access_request.json).
+[`loan_hardship`](../cdm/workflows/examples/loan_hardship.json),
+[`access_request`](../cdm/workflows/examples/access_request.json) and
+[`refund_request`](../cdm/workflows/examples/refund_request.json). Refunds are a pack like any other domain:
+`refund_request` makes the same decisions as the older built-in `/v1/refunds` (a test compares them on 1,944 cases),
+which is kept for existing callers and marked legacy.
 
 | Part | What it is |
 |---|---|
@@ -44,8 +47,14 @@ Conditions are data, never code:
 {"record": "balance", "op": ">", "policy": "max_plan_balance"}
 {"record": "employee_active", "op": "==", "value": false}
 {"missing": "days_overdue"}
+{"policy": "problem_required", "op": "==", "value": true}
+{"text_has": ["changed my mind", "nothing is wrong"]}
 {"all": [...]}  {"any": [...]}  {"not": {...}}
 ```
+
+`text_has` matches plain phrases (up to 50, each 2 to 80 characters) anywhere in the message, ignoring case, spacing
+and apostrophe style. It takes no patterns, so it cannot be made slow. Use it for wording that should send a case to
+a person, as `refund_request` does for "it works fine" next to a reported fault.
 
 A comparison with a record that is not known is false; only `missing` matches it. Reasons may use `{record.x}` and
 `{policy.y}`. Every name and type is checked when the pack is saved.

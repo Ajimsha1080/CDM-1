@@ -1,9 +1,0 @@
-{
-  "encoder": "answerdotai/ModernBERT-base",
-  "revision": "8949b909ec900327062f0ebf497f51aef5e6f0c8",
-  "threshold": 0.6,
-  "training_rows": 3828,
-  "training_data": "AI-made",
-  "real_rows": 0,
-  "heads_sha256": "4295ee507c2d5b553fdc3bfdbb2c338b018bc81bed2b91ef718a13119548c15f"
-}

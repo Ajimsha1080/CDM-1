@@ -634,7 +634,7 @@ def list_models(tenant: Dict[str, str] = Depends(authenticate_and_rate_limit)):
     }
 
 
-@app.post("/v1/decisions", response_model=DecisionResponse)
+@app.post("/v1/decisions", response_model=DecisionResponse, deprecated=True, tags=["Legacy decisions (customer-support fields)"])
 def create_decision(
     req: DecisionRequest,
     tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
@@ -701,7 +701,7 @@ def create_decision(
     )
 
 
-@app.post("/v1/classify")
+@app.post("/v1/classify", deprecated=True, tags=["Legacy decisions (customer-support fields)"])
 def classify(
     req: DecisionRequest,
     tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
@@ -710,7 +710,7 @@ def classify(
     return create_decision(req, tenant)
 
 
-@app.post("/v1/score")
+@app.post("/v1/score", deprecated=True, tags=["Legacy decisions (customer-support fields)"])
 def score(
     req: DecisionRequest,
     tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
@@ -719,7 +719,7 @@ def score(
     return create_decision(req, tenant)
 
 
-@app.post("/v1/choice")
+@app.post("/v1/choice", deprecated=True, tags=["Legacy decisions (customer-support fields)"])
 def choice(
     req: DecisionRequest,
     tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
@@ -728,7 +728,7 @@ def choice(
     return create_decision(req, tenant)
 
 
-@app.post("/v1/predict")
+@app.post("/v1/predict", deprecated=True, tags=["Legacy decisions (customer-support fields)"])
 def predict_outcome(
     req: DecisionRequest,
     tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
@@ -1237,7 +1237,7 @@ def submit_user_feedback(
     }
 
 
-@app.post("/v1/batch")
+@app.post("/v1/batch", deprecated=True, tags=["Legacy decisions (customer-support fields)"])
 def batch_decisions(
     batch_req: BatchDecisionRequest,
     tenant: Dict[str, str] = Depends(authenticate_and_rate_limit),
@@ -1509,29 +1509,6 @@ def reject_agent_run(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-_REFUND_READER: Dict[str, Any] = {}
-
-
-def get_refund_reader() -> Optional[Any]:
-    """The experimental refund reader, only when CDM_REFUND_READER names its folder. It needs its own encoder."""
-    path = os.environ.get("CDM_REFUND_READER", "").strip()
-    if not path:
-        return None
-    if is_production_env():
-        raise HTTPException(status_code=503, detail="The refund reader is experimental and not allowed in production.")
-    if path not in _REFUND_READER:
-        from cdm.workflows.refund_reader import RefundReader
-
-        try:
-            reader = RefundReader.load(path, None, None)
-        except (ValueError, OSError) as e:
-            raise HTTPException(status_code=503, detail=f"The refund reader could not be loaded: {e}")
-        if getattr(reader, "transformer", None) is None:
-            raise HTTPException(status_code=503, detail="This refund reader has no text encoder of its own.")
-        _REFUND_READER[path] = reader
-    return _REFUND_READER[path]
-
-
 def get_tenant_cognition(tenant_id: str) -> Optional[Any]:
     """The LLM layer for this tenant: its own LLM, the server's, or none."""
     return runtime_cognitive_engine.cognition_for(tenant_id) if runtime_cognitive_engine is not None else None
@@ -1544,7 +1521,6 @@ app.include_router(
         store=HUMAN_DECISIONS,
         get_llm=lambda: getattr(runtime_cognitive_engine, "llm_cognition", None),
         record_usage=USAGE_METER.record_request,
-        get_reader=get_refund_reader,
         get_tenant_llm=get_tenant_cognition,
     )
 )

@@ -274,7 +274,7 @@ def test_cases_are_separate_per_workflow(client):
 
 def test_examples_are_offered(client):
     names = [p["name"] for p in client.get("/v1/workflows/examples").json()]
-    assert names == ["access_request", "loan_hardship"]
+    assert names == ["access_request", "loan_hardship", "refund_request"]
 
 
 def test_outcomes_of_past_decisions_are_shown_on_new_cases(client):

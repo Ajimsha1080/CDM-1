@@ -13,6 +13,7 @@
 3. **Domains and Learning**:
    - Every domain runs through tenant-defined domain packs (`/v1/workflows`): rules, policy, memory of past decisions and a person decide. Each workflow can train its own network on its decided cases (`/v1/workflows/{name}/neural`); it runs in shadow mode only, is shown and measured, and never changes a proposal. With few cases it learns little, and until a workflow has real decisions there is nothing to learn from.
    - Without a loaded text encoder the network reads hashed words, not meaning: it learns wording it has seen, and can miss new phrasings.
+   - The older endpoints `/v1/decisions`, `/v1/predict`, `/v1/score`, `/v1/choice`, `/v1/classify`, `/v1/batch` and `/v1/refunds` are legacy: they read fixed customer-support fields (urgency, sentiment, SLA hours) and are kept only for existing callers. Refunds run as the `refund_request` pack like any other domain.
    - Each workflow starts at autonomy level 0 (shadow). Levels are reported only; no workflow acts without a person.
    - Meaning-based matching of past cases (`CDM_SEMANTIC_PRECEDENTS=1`) is opt-in and not yet measured against wording-based matching.
 

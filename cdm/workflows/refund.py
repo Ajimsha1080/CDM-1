@@ -153,16 +153,13 @@ def assess_refund(
     tenant_id: str,
     caller_facts: Optional[Dict[str, Answer]] = None,
     llm: Optional[Any] = None,
-    reader: Optional[Any] = None,
 ) -> RefundAssessment:
-    """Combines facts, records and policy into a proposal for a person to decide. A reader takes the place of the LLM."""
+    """Combines facts, records and policy into a proposal for a person to decide."""
     facts = {name: RefundFact() for name in FACT_QUESTIONS}
     signals = refund_text_signals(text)
     conflicts: List[str] = []
     stated: List[str] = []
-    if reader is not None and not signals:
-        facts.update(reader.read(text))
-    elif llm is not None and not signals:
+    if llm is not None and not signals:
         facts.update(extract_facts_with_llm(llm, text, tenant_id))
     for name, answer in (caller_facts or {}).items():
         if name not in facts:

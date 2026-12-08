@@ -57,10 +57,10 @@ def build_refund_router(
     store: HumanDecisionStore,
     get_llm: Callable[[], Optional[Any]],
     record_usage: Callable[..., None],
-    get_reader: Callable[[], Optional[Any]] = lambda: None,
     get_tenant_llm: Optional[Callable[[str], Optional[Any]]] = None,
 ) -> APIRouter:
-    router = APIRouter(prefix="/v1/refunds", tags=["Refunds"])
+    # Legacy: new integrations use the refund_request pack under /v1/workflows, like every other domain
+    router = APIRouter(prefix="/v1/refunds", tags=["Refunds (legacy)"], deprecated=True)
 
     def require_approver(tenant: Dict[str, Any]) -> None:
         if tenant.get("role", "agent") != "approver":
@@ -86,7 +86,7 @@ def build_refund_router(
         policy = current_policy(tenant["tenant_id"])
         assessment = assess_refund(
             text=req.text, details=req.details, policy=policy, tenant_id=tenant["tenant_id"],
-            caller_facts=req.facts, llm=llm_for(tenant["tenant_id"]), reader=get_reader(),
+            caller_facts=req.facts, llm=llm_for(tenant["tenant_id"]),
         )
         assessment = apply_precedents(assessment, find_precedents(store, tenant["tenant_id"], "refund", req.text))
         case = store.create(

@@ -80,8 +80,18 @@ class PolicySpec(FieldSpec):
         return self
 
 
+MAX_PHRASES = 50
+
+
+def plain_text(text: str) -> str:
+    """Lower case, one kind of apostrophe, single spaces: how phrase checks see a message."""
+    t = unicodedata.normalize("NFKC", text).lower().replace("\u2019", "'").replace("\u2018", "'")
+    return " ".join("".join(ch for ch in t if unicodedata.category(ch) != "Cf").split())
+
+
 class Condition(BaseModel):
-    """Exactly one of: all, any, not, fact (+ is), record (+ op and value or policy), missing."""
+    """Exactly one of: all, any, not, fact (+ is), record (+ op and value or policy), policy (+ op and value),
+    missing, or text_has (plain phrases, any of which appears in the message; no patterns)."""
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     all_: Optional[List["Condition"]] = Field(default=None, alias="all", min_length=1, max_length=20)
@@ -94,22 +104,37 @@ class Condition(BaseModel):
     value: Optional[Scalar] = None
     policy: Optional[str] = None
     missing: Optional[str] = None
+    text_has: Optional[List[str]] = Field(default=None, min_length=1, max_length=MAX_PHRASES)
+
+    @field_validator("text_has")
+    @classmethod
+    def phrases(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None:
+            return v
+        out = [plain_text(p) for p in v]
+        if any(not 2 <= len(p) <= 80 for p in out):
+            raise ValueError("Each text_has phrase must be 2 to 80 characters.")
+        return out
 
     @model_validator(mode="after")
     def one_form(self) -> "Condition":
+        policy_only = self.record is None and self.policy is not None
         forms = [
-            self.all_ is not None, self.any_ is not None, self.not_ is not None,
-            self.fact is not None, self.record is not None, self.missing is not None,
+            self.all_ is not None, self.any_ is not None, self.not_ is not None, self.fact is not None,
+            self.record is not None, policy_only, self.missing is not None, self.text_has is not None,
         ]
         if sum(forms) != 1:
-            raise ValueError("A condition has exactly one of: all, any, not, fact, record, missing.")
+            raise ValueError("A condition has exactly one of: all, any, not, fact, record, policy, missing, text_has.")
         if (self.fact is None) != (self.is_ is None):
             raise ValueError("'fact' goes with 'is' (yes, no or unknown).")
         if self.record is not None:
             if self.op is None or (self.value is None) == (self.policy is None):
                 raise ValueError("'record' needs 'op' and either 'value' or 'policy'.")
-        elif self.op is not None or self.value is not None or self.policy is not None:
-            raise ValueError("'op', 'value' and 'policy' belong to a 'record' condition.")
+        elif policy_only:
+            if self.op is None or self.value is None:
+                raise ValueError("A 'policy' condition needs 'op' and 'value'.")
+        elif self.op is not None or self.value is not None:
+            raise ValueError("'op' and 'value' belong to a 'record' or 'policy' condition.")
         return self
 
     def depth(self) -> int:
@@ -192,6 +217,14 @@ class WorkflowPack(BaseModel):
         for child in (cond.all_ or []) + (cond.any_ or []) + ([cond.not_] if cond.not_ else []):
             self._check_types(child, rule_no)
         if cond.record is None:
+            if cond.policy is not None:
+                spec = self.policy[cond.policy]
+                try:
+                    FieldSpec(type=spec.type).check("value", cond.value)
+                except ValueError:
+                    raise ValueError(f"Rule {rule_no}: value {cond.value!r} does not fit policy '{cond.policy}' ({spec.type}).")
+                if spec.type in ("boolean", "text") and cond.op not in ("==", "!="):
+                    raise ValueError(f"Rule {rule_no}: {spec.type} policy '{cond.policy}' can only be compared with == or !=.")
             return
         field = self.records[cond.record]
         if cond.policy is not None:
@@ -288,18 +321,27 @@ def _compare(left: Scalar, op: str, right: Scalar) -> bool:
     }[op]()
 
 
-def evaluate(cond: Condition, facts: Dict[str, Fact], records: Dict[str, Any], policy: Dict[str, Any]) -> bool:
-    """A comparison with a record that is not known is false: only 'missing' matches an unknown record."""
+def evaluate(
+    cond: Condition, facts: Dict[str, Fact], records: Dict[str, Any], policy: Dict[str, Any], text: str = "",
+) -> bool:
+    """A comparison with a record that is not known is false: only 'missing' matches an unknown record.
+
+    text is the message as plain_text gives it.
+    """
     if cond.all_ is not None:
-        return all(evaluate(c, facts, records, policy) for c in cond.all_)
+        return all(evaluate(c, facts, records, policy, text) for c in cond.all_)
     if cond.any_ is not None:
-        return any(evaluate(c, facts, records, policy) for c in cond.any_)
+        return any(evaluate(c, facts, records, policy, text) for c in cond.any_)
     if cond.not_ is not None:
-        return not evaluate(cond.not_, facts, records, policy)
+        return not evaluate(cond.not_, facts, records, policy, text)
     if cond.fact is not None:
         return facts[cond.fact].answer == cond.is_
     if cond.missing is not None:
         return records.get(cond.missing) is None
+    if cond.text_has is not None:
+        return any(phrase in text for phrase in cond.text_has)
+    if cond.record is None:
+        return _compare(policy[cond.policy], cond.op, cond.value)
     left = records.get(cond.record)
     if left is None:
         return False
@@ -356,8 +398,9 @@ def assess_case(
     if conflicts:
         return result(HUMAN_REVIEW, [f"The message and the calling system disagree about: {', '.join(conflicts)}."])
 
+    plain = plain_text(text)
     for rule in pack.rules:
-        if evaluate(rule.when, facts, records, policy):
+        if evaluate(rule.when, facts, records, policy, plain):
             missing: List[str] = []
             if rule.action == REQUEST_INFO:
                 missing = sorted(

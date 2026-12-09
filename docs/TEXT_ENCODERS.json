@@ -1,0 +1,171 @@
+{
+  "majority": {
+    "wants_refund": {
+      "test": 0.4967,
+      "contrast_test": 0.6389,
+      "final_check": 0.4167
+    },
+    "item_problem": {
+      "test": 0.4483,
+      "contrast_test": 0.5833,
+      "final_check": 0.4444
+    },
+    "proof_offered": {
+      "test": 0.4983,
+      "contrast_test": 0.7778,
+      "final_check": 0.8333
+    }
+  },
+  "results": [
+    {
+      "encoder": "hashed words (no encoder)",
+      "parameters": 0,
+      "dim": 512,
+      "ms_per_text": 0.33,
+      "facts": {
+        "wants_refund": {
+          "test": {
+            "probe_accuracy": 0.5867,
+            "nearest_accuracy": 0.4917
+          },
+          "contrast_test": {
+            "probe_accuracy": 0.8333,
+            "nearest_accuracy": 0.7222
+          },
+          "final_check": {
+            "probe_accuracy": 0.7778,
+            "nearest_accuracy": 0.5833
+          }
+        },
+        "item_problem": {
+          "test": {
+            "probe_accuracy": 0.575,
+            "nearest_accuracy": 0.465
+          },
+          "contrast_test": {
+            "probe_accuracy": 0.5278,
+            "nearest_accuracy": 0.4167
+          },
+          "final_check": {
+            "probe_accuracy": 0.6111,
+            "nearest_accuracy": 0.4722
+          }
+        },
+        "proof_offered": {
+          "test": {
+            "probe_accuracy": 0.5267,
+            "nearest_accuracy": 0.4283
+          },
+          "contrast_test": {
+            "probe_accuracy": 0.8333,
+            "nearest_accuracy": 0.7222
+          },
+          "final_check": {
+            "probe_accuracy": 0.8056,
+            "nearest_accuracy": 0.6111
+          }
+        }
+      }
+    },
+    {
+      "encoder": "sentence-transformers/all-MiniLM-L6-v2",
+      "parameters": 22713216,
+      "dim": 384,
+      "ms_per_text": 9.56,
+      "facts": {
+        "wants_refund": {
+          "test": {
+            "probe_accuracy": 0.6683,
+            "nearest_accuracy": 0.5233
+          },
+          "contrast_test": {
+            "probe_accuracy": 0.8333,
+            "nearest_accuracy": 0.5556
+          },
+          "final_check": {
+            "probe_accuracy": 0.7778,
+            "nearest_accuracy": 0.5556
+          }
+        },
+        "item_problem": {
+          "test": {
+            "probe_accuracy": 0.7,
+            "nearest_accuracy": 0.5317
+          },
+          "contrast_test": {
+            "probe_accuracy": 0.6667,
+            "nearest_accuracy": 0.3889
+          },
+          "final_check": {
+            "probe_accuracy": 0.7222,
+            "nearest_accuracy": 0.5278
+          }
+        },
+        "proof_offered": {
+          "test": {
+            "probe_accuracy": 0.6883,
+            "nearest_accuracy": 0.5033
+          },
+          "contrast_test": {
+            "probe_accuracy": 0.8889,
+            "nearest_accuracy": 0.6111
+          },
+          "final_check": {
+            "probe_accuracy": 0.9167,
+            "nearest_accuracy": 0.5833
+          }
+        }
+      }
+    },
+    {
+      "encoder": "answerdotai/ModernBERT-base",
+      "parameters": 149014272,
+      "dim": 768,
+      "ms_per_text": 95.73,
+      "facts": {
+        "wants_refund": {
+          "test": {
+            "probe_accuracy": 0.6833,
+            "nearest_accuracy": 0.57
+          },
+          "contrast_test": {
+            "probe_accuracy": 0.8056,
+            "nearest_accuracy": 0.7778
+          },
+          "final_check": {
+            "probe_accuracy": 0.8333,
+            "nearest_accuracy": 0.6667
+          }
+        },
+        "item_problem": {
+          "test": {
+            "probe_accuracy": 0.6883,
+            "nearest_accuracy": 0.5517
+          },
+          "contrast_test": {
+            "probe_accuracy": 0.5833,
+            "nearest_accuracy": 0.5833
+          },
+          "final_check": {
+            "probe_accuracy": 0.6944,
+            "nearest_accuracy": 0.7778
+          }
+        },
+        "proof_offered": {
+          "test": {
+            "probe_accuracy": 0.6967,
+            "nearest_accuracy": 0.555
+          },
+          "contrast_test": {
+            "probe_accuracy": 0.9167,
+            "nearest_accuracy": 0.6111
+          },
+          "final_check": {
+            "probe_accuracy": 0.8611,
+            "nearest_accuracy": 0.6111
+          }
+        }
+      }
+    }
+  ]
+}

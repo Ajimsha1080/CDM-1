@@ -24,6 +24,7 @@ from cdm.workflows.packs import (
     NAME_PATTERN, RESERVED_PACK_NAMES, WorkflowPack, apply_precedents, assess_case, extract_facts, load_pack,
 )
 from cdm.workflows.refund import FACT_QUESTIONS, Answer, extract_facts_with_llm
+from cdm.world_model.workflow_model import WorldModelCache
 
 EXAMPLES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cdm", "workflows", "examples")
 REFUND = "refund"
@@ -81,6 +82,7 @@ def build_workflow_router(
 ) -> APIRouter:
     router = APIRouter(prefix="/v1/workflows", tags=["Workflows"])
     WorkflowName = Path(..., pattern=NAME_PATTERN)
+    world_models = WorldModelCache()
 
     def require(tenant: Dict[str, Any], *roles: str) -> None:
         if tenant.get("role", "agent") not in roles:
@@ -210,6 +212,9 @@ def build_workflow_router(
         })
         assessment = assessment.model_copy(update={
             "neural_shadow": shadow_score(tenant_id, name, req.text, assessment, records, pack.final_actions),
+            "predicted_outcomes": world_models.get(store, tenant_id, name, version, pack).imagine(
+                {k: f.answer.value for k, f in assessment.facts.items()}, records,
+            ),
         })
         case = store.create(
             tenant_id=tenant_id, workflow=name, text=req.text,
@@ -345,6 +350,13 @@ def build_workflow_router(
             raise HTTPException(status_code=422, detail=str(e))
         version = store_.save(tenant_id, name, scorer, f"key:{tenant.get('key_id', 'unknown')}")
         return {"version": version, "evaluation": evaluation, "mode": "shadow"}
+
+    @router.get("/{name}/world-model")
+    def world_model_status(name: str = WorkflowName, tenant: Dict[str, Any] = Depends(authenticate)):
+        """What this workflow's world model learned from recorded outcomes, and how it did on held-out cases."""
+        tenant_id = tenant["tenant_id"]
+        version, pack = pack_or_404(tenant_id, name)
+        return {**world_models.get(store, tenant_id, name, version, pack).report(), "used_for_decision": False}
 
     @router.get("/{name}/neural")
     def network_status(name: str = WorkflowName, tenant: Dict[str, Any] = Depends(authenticate)):

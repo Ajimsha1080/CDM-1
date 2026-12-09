@@ -273,6 +273,8 @@ class CaseAssessment(BaseModel):
     pack_version: Optional[int] = None
     # The general network's scores, shown and measured only: they never change the proposed action
     neural_shadow: Optional[Dict[str, Any]] = None
+    # The workflow's world model: for each action, what tended to follow on similar cases. Never changes the action
+    predicted_outcomes: Optional[Dict[str, Any]] = None
 
 
 def text_signals(text: str, question_names: List[str]) -> List[str]:

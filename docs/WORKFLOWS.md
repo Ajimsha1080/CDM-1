@@ -137,3 +137,39 @@ DELETE /v1/workflows/{name}/neural         # approver; stops shadow scoring (ear
 - With few cases it learns little: on 48 training cases it can miss wording it has never seen.
 
 CDM has no other neural network: the earlier customer-support network was removed.
+
+## 7. A world model for your workflow (what tends to follow each action)
+
+Every new case carries `assessment.predicted_outcomes`: for each action the workflow allows, what tended to follow on
+similar cases, learned from the outcomes you recorded (`resolved`, `reopened`, `success`, `hours_to_resolve`). It
+reads the case's facts (yes / no / unknown) and its number and yes/no records, plus the action, so the same facts can
+lead to different predictions under different actions. There is nothing to train by hand: it relearns whenever an
+outcome is recorded or the pack changes.
+
+```
+GET    /v1/workflows/{name}/world-model    # per outcome: cases used, held-out errors, and which basis is shown
+```
+
+```json
+"predicted_outcomes": {
+  "actions": {
+    "offer_payment_plan": {
+      "resolved":         {"probability": 0.86, "basis": "this_case", "cases": 40},
+      "hours_to_resolve": {"hours": 11.2, "basis": "this_case", "cases": 40}
+    },
+    "decline_plan": {"resolved": {"probability": 0.5, "basis": "action_average", "cases": 20}}
+  },
+  "used_for_decision": false,
+  "note": "Patterns in this workflow's past outcomes, not proof that an action causes them. Never changes the proposal."
+}
+```
+
+- It learns only from decided cases sent with `training_allowed: true`, never from cases flagged as possible attacks.
+- `basis: this_case` means a model of this case and action. It is tried once an outcome is known on 20 cases; the
+  most recent 20% (at least 5) are held out, and it is used only if it beats the per-action average in at least 99%
+  of 1,000 resamples of those cases. Otherwise `basis: action_average` shows the plain average for that action, and
+  `GET .../world-model` says why. In a test on 100 histories of 60 cases whose outcomes were pure noise, the case model got
+  through 2 times.
+- An action with fewer than 5 recorded outcomes gets no prediction, and `request_info` gets one only once it has 5.
+- **These are associations, not causes.** People chose each action for a reason, so an action rarely chosen for cases
+  like this one has little evidence behind it. **It never changes the proposed action.**

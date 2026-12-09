@@ -10,7 +10,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -288,13 +288,26 @@ class HumanDecisionStore:
             "ai_fact_accuracy": round(confirmed / checked, 4) if checked else None,
         }
 
-    def trainable(self, tenant_id: Optional[str] = None) -> List[HumanCase]:
+    def outcome_fingerprint(self, tenant_id: str, workflow: str) -> Tuple[int, float]:
+        """Changes whenever an outcome is recorded on one of this workflow's cases: for rebuilding what learns from them."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(o.recorded_at), 0) FROM human_case_outcomes o JOIN human_cases c "
+                "ON c.tenant_id = o.tenant_id AND c.case_id = o.case_id WHERE c.tenant_id = ? AND c.workflow = ?;",
+                (tenant_id, workflow),
+            ).fetchone()
+        return int(row[0]), float(row[1])
+
+    def trainable(self, tenant_id: Optional[str] = None, workflow: Optional[str] = None) -> List[HumanCase]:
         """Decided cases whose tenant allowed training, excluding texts flagged as possible attacks."""
         query = "SELECT * FROM human_cases WHERE status = 'decided' AND training_allowed = 1"
         params: List[Any] = []
         if tenant_id:
             query += " AND tenant_id = ?"
             params.append(tenant_id)
+        if workflow:
+            query += " AND workflow = ?"
+            params.append(workflow)
         with self._connect() as conn:
             rows = conn.execute(query + " ORDER BY decided_at;", params).fetchall()
         return [

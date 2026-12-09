@@ -1,0 +1,149 @@
+"""Each workflow's world model: for every action, what tended to follow on similar cases; measured, never deciding."""
+
+import json
+import random
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from api.workflows import EXAMPLES_DIR, build_workflow_router
+from cdm.learning.human_decisions import HumanDecisionStore
+from cdm.workflows.pack_store import PackStore
+from cdm.workflows.packs import load_pack
+from cdm.world_model.workflow_model import MIN_ACTION_CASES, WorkflowWorldModel
+
+LOAN = load_pack(f"{EXAMPLES_DIR}/loan_hardship.json")
+PLAN, DECLINE = "offer_payment_plan", "decline_plan"
+
+
+def _facts(hardship: str) -> dict:
+    return {"wants_more_time": "yes", "hardship_stated": hardship, "disputes_debt": "no"}
+
+
+def _add(store, tenant, action, hardship, outcome, allowed=True, signals=None, balance=1200.0):
+    assessment = {"facts": {k: {"answer": v} for k, v in _facts(hardship).items()}, "injection_signals": signals or []}
+    case = store.create(
+        tenant_id=tenant, workflow="loan_hardship", text="I lost my job.",
+        details={"records": {"balance": balance, "days_overdue": 20, "plans_last_year": 0}},
+        assessment=assessment, proposed_action=action, training_allowed=allowed,
+    )
+    store.decide(tenant, case.case_id, action, "jo@key:k1", None)
+    store.record_outcome(tenant, case.case_id, outcome)
+    return case
+
+
+def _history(store, tenant="a", n=60, seed=7):
+    """A payment plan resolves when hardship is stated and fails when it is not; declining resolves half the time."""
+    rng = random.Random(seed)
+    for i in range(n):
+        hardship = "yes" if i % 2 == 0 else "no"
+        if i % 3 == 2:
+            _add(store, tenant, DECLINE, hardship, {"resolved": rng.random() < 0.5, "hours_to_resolve": 30.0})
+        else:
+            _add(store, tenant, PLAN, hardship, {"resolved": hardship == "yes", "hours_to_resolve": 10.0 if hardship == "yes" else 50.0})
+
+
+@pytest.fixture
+def store(tmp_path):
+    return HumanDecisionStore(str(tmp_path / "h.db"))
+
+
+def test_it_imagines_each_action_for_this_case_and_beats_the_action_average(store):
+    _history(store)
+    model = WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship"))
+    report = model.report()["outcomes"]["resolved"]
+    assert report["used"] == "this_case" and report["model_error"] < report["average_error"]
+    records = {"balance": 1200.0, "days_overdue": 20, "plans_last_year": 0}
+    with_hardship = model.imagine(_facts("yes"), records)
+    without = model.imagine(_facts("no"), records)
+    assert with_hardship["used_for_decision"] is False and "not proof" in with_hardship["note"]
+    plan_yes = with_hardship["actions"][PLAN]["resolved"]
+    plan_no = without["actions"][PLAN]["resolved"]
+    assert plan_yes["basis"] == "this_case" and plan_yes["probability"] > 0.7 > 0.3 > plan_no["probability"]
+    assert with_hardship["actions"][PLAN]["hours_to_resolve"]["hours"] < without["actions"][PLAN]["hours_to_resolve"]["hours"]
+
+
+def test_actions_with_too_few_outcomes_get_no_prediction(store):
+    _history(store)
+    for _ in range(MIN_ACTION_CASES - 1):
+        _add(store, "a", "refer_to_disputes", "no", {"resolved": True})
+    seen = WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship")).imagine(_facts("yes"), {})
+    assert "refer_to_disputes" not in seen["actions"] and "request_info" not in seen["actions"]
+
+
+def test_with_few_cases_it_shows_the_action_average_and_says_so(store):
+    for i in range(6):
+        _add(store, "a", PLAN, "yes", {"resolved": i < 3})
+    model = WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship"))
+    assert model.report()["outcomes"]["resolved"]["used"] == "action_average"
+    assert model.imagine(_facts("no"), {})["actions"][PLAN]["resolved"] == {"probability": 0.5, "basis": "action_average", "cases": 6}
+
+
+def test_when_the_case_tells_nothing_the_average_is_kept(store):
+    rng = random.Random(3)
+    for i in range(60):
+        _add(store, "a", PLAN if i % 2 else DECLINE, "yes" if rng.random() < 0.5 else "no", {"resolved": rng.random() < 0.5})
+    report = WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship")).report()["outcomes"]["resolved"]
+    assert report["used"] == "action_average" and "did not beat" in report["reason"]
+
+
+def test_it_learns_only_from_cases_allowed_for_training_and_never_from_attacks(store):
+    for _ in range(MIN_ACTION_CASES):
+        _add(store, "a", PLAN, "yes", {"resolved": True}, allowed=False)
+        _add(store, "a", PLAN, "yes", {"resolved": True}, signals=["role_override"])
+        _add(store, "b", PLAN, "yes", {"resolved": True})
+    assert WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship")).imagine(_facts("yes"), {}) is None
+
+
+# --- API -------------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def client(tmp_path):
+    who = {"tenant_id": "a", "role": "approver", "key_id": "k1"}
+    store = HumanDecisionStore(str(tmp_path / "h.db"))
+    app = FastAPI()
+    app.include_router(build_workflow_router(lambda: who, store, PackStore(str(tmp_path / "h.db")), lambda t: None))
+    c = TestClient(app)
+    c.store = store
+    c.put("/v1/workflows/loan_hardship", json=json.loads(LOAN.model_dump_json(by_alias=True, exclude_none=True)))
+    return c
+
+
+def _new_case(client, hardship="yes"):
+    return client.post("/v1/workflows/loan_hardship/cases", json={
+        "text": "I lost my job.", "records": {"balance": 1200.0, "days_overdue": 20, "plans_last_year": 0},
+        "facts": _facts(hardship), "training_allowed": True,
+    }).json()
+
+
+def test_new_cases_carry_predicted_outcomes_and_keep_the_rules_proposal(client):
+    assert _new_case(client)["assessment"]["predicted_outcomes"] is None
+    _history(client.store)
+    case = _new_case(client)
+    predicted = case["assessment"]["predicted_outcomes"]
+    assert predicted["used_for_decision"] is False
+    assert predicted["actions"][PLAN]["resolved"]["basis"] == "this_case"
+    assert case["proposed_action"] == PLAN  # the loan pack's own rule, whatever the world model says
+
+
+def test_it_relearns_when_an_outcome_is_recorded(client):
+    for i in range(MIN_ACTION_CASES):
+        cid = _new_case(client)["case_id"]
+        client.post(f"/v1/workflows/loan_hardship/cases/{cid}/decision", json={"action": PLAN, "operator_id": "jo"})
+        client.post(f"/v1/workflows/loan_hardship/cases/{cid}/outcome", json={"resolved": i == 0})
+    first = _new_case(client)["assessment"]["predicted_outcomes"]["actions"][PLAN]["resolved"]
+    assert first == {"probability": 0.2, "basis": "action_average", "cases": 5}
+    cid = _new_case(client)["case_id"]
+    client.post(f"/v1/workflows/loan_hardship/cases/{cid}/decision", json={"action": PLAN, "operator_id": "jo"})
+    client.post(f"/v1/workflows/loan_hardship/cases/{cid}/outcome", json={"resolved": True})
+    again = _new_case(client)["assessment"]["predicted_outcomes"]["actions"][PLAN]["resolved"]
+    assert again == {"probability": 0.3333, "basis": "action_average", "cases": 6}
+
+
+def test_world_model_endpoint_reports_what_it_learned(client):
+    _history(client.store)
+    body = client.get("/v1/workflows/loan_hardship/world-model").json()
+    assert body["used_for_decision"] is False
+    assert body["outcomes"]["resolved"]["used"] == "this_case" and body["outcomes"]["resolved"]["test_cases"] >= 5
+    assert client.get("/v1/workflows/no_such_flow/world-model").status_code == 404

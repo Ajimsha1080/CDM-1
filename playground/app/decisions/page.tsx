@@ -97,7 +97,7 @@ export default function DecisionExplorerPage() {
   };
 
   const curlSnippet = `curl -X POST http://127.0.0.1:8000/v1/${task === "choice" ? "choice" : task === "binary" ? "classify" : task === "score" ? "score" : "decisions"} \\
-  -H "Authorization: Bearer cdm_dev_playground_key" \\
+  -H "Authorization: Bearer $CDM_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '${JSON.stringify({ text, structured_features: JSON.parse(featuresJson || "{}"), task, candidates: task === "choice" ? candidates : undefined }, null, 2)}'`;
 

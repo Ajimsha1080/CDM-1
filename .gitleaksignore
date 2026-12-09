@@ -1,0 +1,9 @@
+# Reviewed: test-only secrets and documentation placeholders (refused by api/auth.py PROHIBITED_DEMO_KEYS).
+f4c05e932c9b2becee943a62d780951a8dcbbccd:tests/test_audit_trail_chain.py:generic-api-key:105
+f4c05e932c9b2becee943a62d780951a8dcbbccd:tests/test_audit_trail_chain.py:generic-api-key:120
+f4c05e932c9b2becee943a62d780951a8dcbbccd:tests/test_audit_trail_chain.py:generic-api-key:121
+f4c05e932c9b2becee943a62d780951a8dcbbccd:tests/test_api_exposure.py:generic-api-key:47
+4d27013b1d9f9faa1495fb147d4cb13dfa0a3abf:README.md:curl-auth-header:160
+45eed6a2170b52051868e7c07dbec7a8bdc8f0d3:playground/app/decisions/page.tsx:curl-auth-header:99
+0cc9e695eb8cf70423bcb23b5eab7753bb8bb6cd:README.md:curl-auth-header:133
+0cc9e695eb8cf70423bcb23b5eab7753bb8bb6cd:docs/MODEL_CARD.md:curl-auth-header:118

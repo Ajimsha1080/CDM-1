@@ -1,5 +1,6 @@
 """Gradient-boosting DecisionEngine over structured features. Ignores the text."""
 
+import os
 import threading
 from typing import Any, Dict, List, Optional
 
@@ -8,13 +9,20 @@ from cdm.inference.engines.base import DecisionEngine, filter_prohibited_candida
 from cdm.inference.pipeline import DecisionResult
 
 
+DEFAULT_TRAIN_PATH = "research/datasets/train.jsonl"
+
+
 class TabularEngine(DecisionEngine):
-    """Trained in-process from a labelled dataset, so no serialized model file has to be trusted."""
+    """Trained in-process from a labelled dataset, so no serialized model file has to be trusted.
+
+    Development only: it is refused in production, and its default dataset (the synthetic research set) is not in
+    release images. CDM_TABULAR_TRAIN_PATH points it at another labelled dataset.
+    """
 
     engine_name = "tabular"
 
-    def __init__(self, train_path: str = "research/datasets/train.jsonl"):
-        self.train_path = train_path
+    def __init__(self, train_path: Optional[str] = None):
+        self.train_path = train_path or os.environ.get("CDM_TABULAR_TRAIN_PATH") or DEFAULT_TRAIN_PATH
         self.schema = FeatureSchema.get_default_schema()
         self._model = None
         self._lock = threading.Lock()
@@ -33,6 +41,11 @@ class TabularEngine(DecisionEngine):
 
                 from cdm.data.curated_corpus import load_dataset_from_disk
 
+                if not os.path.isfile(self.train_path):
+                    raise RuntimeError(
+                        f"The tabular engine is for development and trains from '{self.train_path}', which is not here "
+                        "(research data is not in release images). Set CDM_TABULAR_TRAIN_PATH or use the rules."
+                    )
                 rows = [e for e in load_dataset_from_disk(self.train_path) if e.target_decision.selected_candidate_id]
                 model = GradientBoostingClassifier(random_state=42)
                 model.fit(

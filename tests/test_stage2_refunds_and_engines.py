@@ -206,3 +206,9 @@ def test_cognitive_engine_uses_and_survives_a_plugged_engine(tmp_path):
     assert bad.execution_authorized is False and bad.abstain is True
     with pytest.raises(RuntimeError):
         CognitiveEngine(db_path=str(tmp_path / "p.db"), decision_engine=TabularEngine(), production_mode=True)
+
+
+def test_tabular_engine_says_clearly_when_its_development_data_is_absent(tmp_path, monkeypatch):
+    monkeypatch.setenv("CDM_TABULAR_TRAIN_PATH", str(tmp_path / "absent.jsonl"))
+    with pytest.raises(RuntimeError, match="for development"):
+        TabularEngine().decide("x", {}, "choice", CANDS)

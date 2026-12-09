@@ -135,12 +135,14 @@ Existing OpenAI or Claude client code can call CDM-1 by changing the `base_url`.
 
 ### Use with the Official `openai` Python SDK
 ```python
+import os
 from openai import OpenAI
 
-# Point directly to your local CDM-1 engine!
+# Point directly to your local CDM-1 engine. Locally (CDM_ENV=development), GET /v1/dev/default-key
+# gives a key; otherwise create one with scripts/create_api_key.py.
 client = OpenAI(
     base_url="http://localhost:8000/v1",
-    api_key="cdm_dev_default"  # Handled automatically in local dev
+    api_key=os.environ["CDM_API_KEY"],
 )
 
 completion = client.chat.completions.create(
@@ -160,7 +162,7 @@ for chunk in completion:
 ### Use with the Official `anthropic` Claude Format
 ```bash
 curl -X POST "http://localhost:8000/v1/messages" \
-  -H "Authorization: Bearer cdm_dev_default" \
+  -H "Authorization: Bearer $CDM_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "cdm-1",

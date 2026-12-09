@@ -78,6 +78,7 @@ def build_workflow_router(
     get_llm: Callable[[str], Optional[Any]],
     record_usage: Callable[..., None] = lambda **k: None,
     get_embedder: Callable[[], Optional[Callable[[str], List[float]]]] = lambda: None,
+    get_embedder_name: Callable[[], Optional[str]] = lambda: TEXT_ENCODER,
     scorers: Optional[ScorerStore] = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/v1/workflows", tags=["Workflows"])
@@ -108,7 +109,7 @@ def build_workflow_router(
         found: Dict[str, Callable[[str], List[float]]] = {HASHED_ENCODER: hashed_words}
         embed = get_embedder()
         if embed is not None:
-            found[TEXT_ENCODER] = lambda text: list(embed(text))
+            found[get_embedder_name() or TEXT_ENCODER] = lambda text: list(embed(text))
         return found
 
     def shadow_score(tenant_id: str, name: str, text: str, assessment, records, actions) -> Optional[Dict[str, Any]]:
@@ -341,9 +342,10 @@ def build_workflow_router(
         if name == REFUND:
             raise HTTPException(status_code=422, detail="The built-in refund workflow has no network. Use the refund_request pack, whose network learns from its decided cases.")
         pack_or_404(tenant_id, name)
-        cases = [c for c in store.trainable(tenant_id) if c.workflow == name]
+        cases = store.trainable(tenant_id, workflow=name)
         found = encoders()
-        encoder_name = TEXT_ENCODER if TEXT_ENCODER in found else HASHED_ENCODER
+        # The loaded text encoder when there is one, else hashed words
+        encoder_name = next((n for n in found if n != HASHED_ENCODER), HASHED_ENCODER)
         try:
             scorer, evaluation = train(cases, found[encoder_name], encoder_name)
         except NotEnoughData as e:

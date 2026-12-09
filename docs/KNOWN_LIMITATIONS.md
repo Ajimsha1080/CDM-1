@@ -12,11 +12,11 @@
 
 3. **Domains and Learning**:
    - Every domain runs through tenant-defined domain packs (`/v1/workflows`): rules, policy, memory of past decisions and a person decide. Each workflow can train its own network on its decided cases (`/v1/workflows/{name}/neural`); it runs in shadow mode only, is shown and measured, and never changes a proposal. With few cases it learns little, and until a workflow has real decisions there is nothing to learn from.
-   - Without a loaded text encoder the network reads hashed words, not meaning: it learns wording it has seen, and can miss new phrasings.
+   - Without a text encoder (`CDM_TEXT_ENCODER`, off by default) the network and memory read hashed words, not meaning: they learn wording they have seen, and can miss new phrasings. On 600 AI-made refund messages, reading three facts from an encoder's vectors scored 0.67-0.70 against 0.53-0.59 from hashed words ([TEXT_ENCODERS.md](TEXT_ENCODERS.md)); these are synthetic messages, not real customers.
    - The older endpoints `/v1/decisions`, `/v1/predict`, `/v1/score`, `/v1/choice`, `/v1/classify`, `/v1/batch` and `/v1/refunds` are legacy: they read fixed customer-support fields (urgency, sentiment, SLA hours) and are kept only for existing callers. Refunds run as the `refund_request` pack like any other domain.
    - Each workflow's world model (`assessment.predicted_outcomes`, `/v1/workflows/{name}/world-model`) shows what tended to follow each action on similar cases. It is a linear model of facts and records, learned from recorded outcomes; it shows associations, not causes, uses the per-action average unless the case model clearly beat it on held-out cases, and never changes a proposal. It needs outcomes to be recorded: with none, it shows nothing.
    - Each workflow starts at autonomy level 0 (shadow). Levels are reported only; no workflow acts without a person.
-   - Meaning-based matching of past cases (`CDM_SEMANTIC_PRECEDENTS=1`) is opt-in and not yet measured against wording-based matching.
+   - Meaning-based matching of past cases (`CDM_SEMANTIC_PRECEDENTS=1`, which needs a text encoder) is opt-in. Measured on those messages, the most similar past message gave the right answer to a fact only 0.50-0.57 of the time with either encoder, barely above always giving the most common answer (0.45-0.50): one message often mixes several facts. It is not shown to help yet.
 
 4. **External LLM Dependency for General Language Reasoning**:
    - For unstructured open-domain dialogue or freeform text synthesis, CDM-1 uses the tenant's own OpenAI-compatible LLM, or the server's Groq model (`openai/gpt-oss-120b` by default). How well an LLM reads a domain's messages is measured per tenant with `POST /v1/workflows/{name}/llm-check`.

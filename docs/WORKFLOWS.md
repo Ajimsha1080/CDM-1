@@ -132,8 +132,9 @@ DELETE /v1/workflows/{name}/neural         # approver; stops shadow scoring (ear
 - After training, every new case carries `assessment.neural_shadow`: a score per action, the top action, and
   `used_for_decision: false`. **It never changes the proposed action.** `GET .../neural` compares it with the people's
   decisions on cases decided since.
-- The text encoder is hashed words (word and word-pair counts), unless the server provides another text encoder. A
-  network works only with the encoder it was trained with; otherwise the case shows `neural_shadow.unavailable`.
+- The text encoder is hashed words (word and word-pair counts), unless the server loads one (`CDM_TEXT_ENCODER`,
+  see [INSTALLATION.md](INSTALLATION.md)). A network records the encoder it was trained with, by model name, and
+  works only with that one; otherwise the case shows `neural_shadow.unavailable`. Retrain after changing encoder.
 - With few cases it learns little: on 48 training cases it can miss wording it has never seen.
 
 CDM has no other neural network: the earlier customer-support network was removed.

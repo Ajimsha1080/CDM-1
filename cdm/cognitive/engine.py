@@ -33,6 +33,7 @@ from cdm.memory.procedural import ProceduralMemory
 from cdm.memory.working_memory import WorkingMemory
 from cdm.memory.embedder import SemanticMemoryEmbedder
 from cdm.world_model.world_model import WorldModel
+from cdm.memory.text_encoder import load_text_encoder
 from cdm.world_model.state_store import WorldStateStore
 from cdm.reasoning.reasoning_engine import ReasoningEngine
 from cdm.planning.planning_engine import PlanningEngine
@@ -139,6 +140,10 @@ class CognitiveEngine:
             tok = getattr(self.decision_core, "tokenizer", None)
             if tok is None and hasattr(self.decision_core, "preprocessor"):
                 tok = getattr(self.decision_core.preprocessor, "tokenizer", None)
+        if lang_enc is None or tok is None:
+            loaded = load_text_encoder()  # None unless CDM_TEXT_ENCODER names a model that loads
+            if loaded is not None:
+                lang_enc, tok = loaded
         self.memory_embedder = SemanticMemoryEmbedder(
             language_encoder=lang_enc,
             tokenizer=tok,

@@ -67,6 +67,22 @@ python -m compileall -q .
 CDM ships no pretrained network, so there are no weights to download. The decision core is rules; each workflow
 trains its own small network from its decided cases (`POST /v1/workflows/{name}/neural/train`).
 
+### Optional: a text encoder, to match text by meaning
+
+Without one, CDM compares texts by their words (hashed words). To compare them by meaning, name a Hugging Face
+encoder:
+
+```bash
+export CDM_TEXT_ENCODER=sentence-transformers/all-MiniLM-L6-v2   # 22.7M parameters, about 10 ms per text on CPU
+export CDM_TEXT_ENCODER_DOWNLOAD=1                               # once, to fetch it; otherwise local files only
+```
+
+It is then used for memory search, by the per-workflow networks trained after it loads, and, if you also set them,
+for `CDM_SEMANTIC_PRECEDENTS=1` (past cases) and `CDM_SEMANTIC_DOC_SEARCH=1` (documents). `GET /v1/diagnostics`
+shows `model.text_encoder`: the model, or why it did not load (the server then keeps using hashed words). On the
+AI-made refund messages, MiniLM read facts about as well as ModernBERT-base (149M) at a tenth of the time: see
+[TEXT_ENCODERS.md](TEXT_ENCODERS.md).
+
 ---
 
 ## 4. Verification and Automated Testing

@@ -33,6 +33,7 @@ from api.tenant_llm import build_tenant_llm_router
 from api.workflows import build_workflow_router
 from cdm.workflows.pack_store import PackStore
 from cdm.learning.general_scorer import ScorerStore
+from cdm.memory.text_encoder import encoder_name as text_encoder_name, status as text_encoder_status
 from cdm.llm.tenant_llm import TenantLLMStore
 from cdm.cognitive.engine import CognitiveEngine
 from cdm.agent.loop import AgentControlLoop, AgentStore
@@ -1531,6 +1532,7 @@ app.include_router(
         get_llm=get_tenant_cognition,
         record_usage=USAGE_METER.record_request,
         get_embedder=get_case_embedder,
+        get_embedder_name=text_encoder_name,
         scorers=ScorerStore(MEMORY_DB_PATH),
     )
 )
@@ -1948,6 +1950,7 @@ def get_diagnostics(tenant: Dict[str, str] = Depends(authenticate_and_rate_limit
             "initialized": runtime_model is not None,
             "mode": "rules",
             "general_network": "per workflow, shadow only (/v1/workflows/{name}/neural)",
+            "text_encoder": text_encoder_status(),
             "has_load_error": model_load_error is not None,
         },
         "databases": {

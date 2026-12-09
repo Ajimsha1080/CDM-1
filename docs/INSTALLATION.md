@@ -97,7 +97,7 @@ python -m uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
 ### Production Mode
 ```bash
 export CDM_ENV=production
-export CDM_MODEL_PATH=experiments/release/cdm-1-general
+export CDM_HMAC_SECRET=<at least 32 bytes, from your secret store>
 python -m uvicorn api.main:app --host 0.0.0.0 --port 8000 --workers 4
 ```
 

@@ -115,7 +115,7 @@ export default function DecisionExplorerPage() {
             </span>
           </div>
           <p className="text-xs text-[#78716C] mt-1.5 leading-relaxed">
-            Multi-task neural inference gates: softmax candidate ranking, binary classification, continuous scoring, and outcome estimation.
+            Legacy fixed-field decision endpoints (rules core): candidate ranking, binary classification, scoring, and outcome estimation. New work uses workflows.
           </p>
         </div>
 
@@ -275,7 +275,7 @@ export default function DecisionExplorerPage() {
             {loading ? (
               <>
                 <Scale className="w-4 h-4 animate-spin" strokeWidth={1.75} />
-                Running Neural Inference...
+                Running Decision...
               </>
             ) : (
               <>

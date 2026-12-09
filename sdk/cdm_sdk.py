@@ -99,10 +99,10 @@ class CDM:
             mode: 'local', 'hosted', or 'auto' (resolves to local if path provided, else hosted).
             api_key: API token for hosted endpoint.
             base_url: Base URL for hosted REST API.
-            local_model_path: Checkpoint directory for local inference.
+            local_model_path: Kept for older callers; giving it selects local mode. The local core is the rules, so nothing is loaded from it.
             timeout: Network request timeout in seconds.
             max_retries: Retry attempts on transient network errors.
-            local_files_only: Enforce strictly offline loading for local execution.
+            local_files_only: Kept for older callers; local mode loads nothing.
         """
         if mode not in {"local", "hosted", "auto"}:
             raise ValueError(f"Invalid mode '{mode}'. Choose 'local', 'hosted', or 'auto'.")
@@ -123,13 +123,10 @@ class CDM:
         self._local_model = None
         self._local_cognitive_engine = None
         if self.mode == "local":
-            path = local_model_path or "experiments/release/cdm-1-general"
             from cdm.inference.pipeline import CognitiveDecisionModel
             from cdm.cognitive.engine import CognitiveEngine
-            self._local_model = CognitiveDecisionModel.from_pretrained(
-                path,
-                local_files_only=local_files_only,
-            )
+            # The local decision core is the rules; there are no weights to load from local_model_path.
+            self._local_model = CognitiveDecisionModel()
             self._local_cognitive_engine = CognitiveEngine(decision_model=self._local_model)
 
     def decide(

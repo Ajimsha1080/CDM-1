@@ -364,7 +364,7 @@ function CognitiveQAPageContent() {
                 How can CDM-1 assist your cognitive workflow today?
               </h3>
               <p className="text-xs text-[#78716C] max-w-lg mx-auto leading-relaxed">
-                Ask operational questions, request risk evaluations, compare candidate actions, or challenge decisions. Every response is verified through real neural inference and rule engines.
+                Ask operational questions, request risk evaluations, compare candidate actions, or challenge decisions. Every response is checked by the policy gate and rule engines.
               </p>
             </div>
 
@@ -448,7 +448,7 @@ function CognitiveQAPageContent() {
                   <div className="luxury-card p-6 rounded-2xl space-y-3 animate-pulse border border-[#E8E5DC]">
                     <div className="flex items-center gap-2.5 text-xs text-[#78716C] font-mono">
                       <Brain className="w-4 h-4 animate-spin text-[#1C1917]" strokeWidth={1.75} />
-                      <span>Executing Neural Multi-Stage Reasoning Loop...</span>
+                      <span>Executing Multi-Stage Reasoning Loop...</span>
                     </div>
                     <div className="h-2 w-48 bg-[#FAF9F5] rounded-full" />
                   </div>

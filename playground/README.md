@@ -6,9 +6,9 @@ The **CDM-1 Developer Playground** is a modern, web-based visual interface desig
 
 ## Features
 
-- **System Dashboard**: Live node readiness, PyTorch device & hardware detection, 158M parameter checkpoint SHA-256 verification, and SQLite persistence enclave status.
+- **System Dashboard**: Live node readiness, PyTorch device & hardware detection, per-workflow network status, and SQLite persistence enclave status.
 - **Cognitive Playground**: Interactive task execution with context narrative, structured JSON features, candidate actions, and safety constraints. Visualizes real-time pipeline traces (Perception → Memory → Reasoning → Plan Synthesis → Calibration).
-- **Decision Explorer**: Test multi-task decision gates (binary classification, candidate ranking, continuous scoring, outcome risk prediction, and calibrated abstention).
+- **Decision Explorer**: Test multi-task decision gates on the legacy fixed-field endpoints (binary classification, candidate ranking, scoring, outcome risk, and abstention).
 - **Agent Runs & Approval Gate**: Monitor autonomous agent control loops with step budgets, cost caps, execution logs, and human-in-the-loop one-click approval/rejection gates.
 - **Memory Explorer**: Live inspection of SQLite episodic memory, semantic domain rules, procedural patterns, and world-state telemetry without fabrication.
 - **Diagnostics**: Real-time system health, PyTorch hardware checks, model signature verification, and troubleshooting guides.

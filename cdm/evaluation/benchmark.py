@@ -9,7 +9,7 @@ Executes rigorous, empirical, and deterministic benchmark evaluations across all
 7. Learning Benchmark
 8. Integrated Cognitive Benchmark
 
-Strictly reuses existing CDM-1 components and tests genuine neural/causal/symbolic execution paths.
+Strictly reuses existing CDM-1 components and tests the rules core's causal and symbolic execution paths.
 """
 
 from typing import Dict, Optional, Any
@@ -67,23 +67,6 @@ class BenchmarkMetric(BaseModel):
     sample_size: Optional[int] = None
     details: Dict[str, Any] = Field(default_factory=dict)
     latency_ms: float = 0.0
-
-
-def _has_real_weights(model_path: str) -> bool:
-    """Return True only if model.safetensors exists, is not a Git LFS pointer, and is >= 1 MB."""
-    ckpt = os.path.join(model_path, "model.safetensors")
-    if not os.path.isfile(ckpt):
-        return False
-    try:
-        if os.path.getsize(ckpt) < 1024 * 1024:
-            return False
-        with open(ckpt, "rb") as f:
-            head = f.read(64)
-        if head.startswith(b"version https://git-lfs.github.com/spec/v1"):
-            return False
-    except OSError:
-        return False
-    return True
 
 
 class BenchmarkCategoryResult(BaseModel):
@@ -999,38 +982,29 @@ class IntegratedBenchmark:
 # =========================================================================
 
 class CDM1BenchmarkRunner:
-    """Master benchmark orchestrator that runs all 8 capability benchmarks,
-    measures neural vs rule-based performance, establishes baselines, and generates reports.
+    """Master benchmark orchestrator that runs all 8 capability benchmarks on the rules core,
+    establishes baselines, and generates reports.
     """
 
     def __init__(
         self,
-        model_path: str = "experiments/release/cdm-1-general",
+        model_path: Optional[str] = None,
         db_path: Optional[str] = None,
-        use_neural: bool = True,
+        use_neural: bool = False,
     ):
         self.model_path = model_path
         self.use_neural = use_neural
         self.db_path = db_path or tempfile.NamedTemporaryFile(suffix=".db", delete=False).name
 
-        self.engine: Optional[CognitiveEngine] = None
         if self.use_neural:
-            if not _has_real_weights(self.model_path):
-                raise RuntimeError(
-                    f"Refusing to report neural benchmark results: real model weights not loaded at '{self.model_path}'. "
-                    "Pass use_neural=False to run the rule-based fallback benchmark."
-                )
-            self.engine = CognitiveEngine.from_pretrained(
-                model_name_or_path=self.model_path,
-                db_path=self.db_path,
-                production_mode=False,
+            # CDM has no pretrained decision network: the per-workflow networks are measured by their own workflows.
+            raise RuntimeError(
+                "Refusing to report neural benchmark results: CDM has no pretrained decision network. "
+                "Pass use_neural=False to benchmark the rules core."
             )
-            if self.engine.decision_core is None:
-                raise RuntimeError(
-                    f"Refusing to report neural benchmark results: decision_core failed to load weights from '{self.model_path}'."
-                )
-        else:
-            self.engine = CognitiveEngine(decision_model=None, db_path=self.db_path, production_mode=False)
+        self.engine: Optional[CognitiveEngine] = CognitiveEngine(
+            decision_model=None, db_path=self.db_path, production_mode=False
+        )
 
     def run_all(self) -> Dict[str, Any]:
         """Runs all 8 capability benchmarks and returns a unified benchmark dictionary."""
@@ -1084,7 +1058,7 @@ class CDM1BenchmarkRunner:
 
         report_payload = {
             "benchmark_run_id": f"bmk_{int(time.time())}",
-            "execution_mode": "neural_cdm_1" if (self.use_neural and self.engine and self.engine.decision_core) else "rule_based_fallback",
+            "execution_mode": "rule_based_fallback",
             "timestamp": time.time(),
             "total_duration_seconds": round(total_time_s, 2),
             "aggregate_cognitive_score": round(mean_score, 4),

@@ -201,7 +201,7 @@ class CognitiveEngine:
     @classmethod
     def from_pretrained(
         cls,
-        model_name_or_path: str = "experiments/release/cdm-1-general",
+        model_name_or_path: Optional[str] = None,
         db_path: Optional[str] = None,
         device: Optional[str] = None,
         local_files_only: bool = True,

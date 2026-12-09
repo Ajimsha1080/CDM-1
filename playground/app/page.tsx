@@ -61,10 +61,8 @@ const CONFIDENCE_DATA = [
 ];
 
 const ACCEPTANCE_GATES = [
-  { id: "g1", title: "Checkpoint Authenticity", desc: "SafeTensors SHA-256 match & Ed25519 signature", status: "Verified" },
-  { id: "g2", title: "Temperature Calibration", desc: "Independent calibration split with ECE < 0.05", status: "Calibrated" },
   { id: "g3", title: "Deterministic Policy Gate", desc: "Zero LLM override for destructive & sensitive actions", status: "Enforced" },
-  { id: "g4", title: "Multi-Task Gradient Isolation", desc: "ModernBERT backbone with independent task heads", status: "Verified" },
+  { id: "g4", title: "Per-Workflow Networks in Shadow", desc: "Each workflow's network is measured against people's decisions and never decides", status: "Shadow" },
   { id: "g5", title: "Physical Outcome Verifier", desc: "Disk & network state independent observation", status: "Active" },
   { id: "g6", title: "SQLite WAL Isolation", desc: "Isolated memory, keys, meters, and agent enclaves", status: "Enforced" },
   { id: "g7", title: "Production Model Trust", desc: "Strict rejection of untrusted unverified model objects", status: "Active" },
@@ -74,9 +72,9 @@ const ARCHITECTURE_STAGES = [
   {
     num: "01",
     name: "Perception Engine",
-    tech: "ModernBERT-base (158M)",
-    desc: "Contextual semantic representation & entity grounding with frozen neural backbone.",
-    metrics: "128 hidden dim • 22 layers • CPU/GPU fallback",
+    tech: "LLM proposals + rules",
+    desc: "Facts are read from the message by the tenant's LLM or the server's, then checked by deterministic rules.",
+    metrics: "Tenant's own LLM • No pretrained weights",
   },
   {
     num: "02",
@@ -179,10 +177,10 @@ export default function DashboardPage() {
 
   const pythonSnippet = `from cdm.inference.pipeline import CognitiveDecisionModel
 
-# Load cryptographically verified CDM-1 Model
-model = CognitiveDecisionModel.from_pretrained("experiments/release/cdm-1-general")
+# The decision core is rules: there are no weights to load
+model = CognitiveDecisionModel()
 
-# Execute multi-task neural decision
+# Rank candidate actions under the policy gate
 decision = model.decide(
     text="${quickPrompt}",
     structured_features={"urgency_level": 2, "domain": 1},
@@ -190,7 +188,7 @@ decision = model.decide(
     task="choice",
 )
 print("Decision:", decision.selected_candidate)
-print("Calibrated Confidence:", decision.confidence)
+print("Confidence (heuristic):", decision.confidence)
 print("Assessed Risk:", decision.risk)
 print("Abstention Gate:", decision.abstain)`;
 
@@ -204,9 +202,9 @@ print("Abstention Gate:", decision.abstain)`;
               <div className="flex items-center gap-2">
                 <span className="px-3 py-1 rounded-full text-[10px] font-mono font-semibold bg-[#F5F2EB] text-[#78716C] border border-[#E5E1D6] flex items-center gap-1.5 shadow-xs">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
-                  NEURAL COGNITIVE ENGINE ACTIVE
+                  DECISION ENGINE ACTIVE
                 </span>
-                <span className="text-xs text-[#78716C] font-mono">158M Parameters • v1.0.9</span>
+                <span className="text-xs text-[#78716C] font-mono">Rules core • per-workflow networks in shadow</span>
               </div>
 
               <h1 className="text-2xl md:text-4xl font-bold tracking-tight text-[#1C1917]">
@@ -214,7 +212,7 @@ print("Abstention Gate:", decision.abstain)`;
               </h1>
 
               <p className="text-xs md:text-sm text-[#57534E] leading-relaxed font-sans">
-                Real-time hybrid neural inference, deterministic policy gating, and autonomous agent control loops.
+                LLM proposals, deterministic policy gating, and autonomous agent control loops, for any domain defined as a workflow.
                 Engineered for enterprise reliability where foundation models cannot be trusted unconstrained.
               </p>
             </div>
@@ -249,7 +247,7 @@ print("Abstention Gate:", decision.abstain)`;
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-[#1C1917] flex items-center gap-1.5">
                 <Zap className="w-3.5 h-3.5 text-[#B45309]" strokeWidth={1.75} />
-                Instant Neural Inference Console
+                Instant Decision Console
               </span>
               <div className="flex gap-2">
                 <button
@@ -281,7 +279,7 @@ print("Abstention Gate:", decision.abstain)`;
                 type="text"
                 value={quickPrompt}
                 onChange={(e) => setQuickPrompt(e.target.value)}
-                placeholder="Enter scenario inquiry for immediate neural decision..."
+                placeholder="Enter a scenario for an immediate decision..."
                 className="flex-1 text-xs px-3.5 py-2.5 rounded-xl bg-white border border-[#E0DCCE] text-[#1C1917] placeholder:text-[#A8A29E] focus:outline-none focus:border-[#1C1917] font-sans shadow-inner-xs"
               />
               <button
@@ -442,7 +440,7 @@ print("Abstention Gate:", decision.abstain)`;
                 Autonomous Cognitive Execution Pipeline
               </h2>
               <p className="text-xs text-[#78716C] font-sans mt-0.5">
-                Click any pipeline stage below to inspect verified neural and algorithmic specifications.
+                Click any pipeline stage below to inspect its specification.
               </p>
             </div>
           </div>
@@ -782,7 +780,7 @@ print("Abstention Gate:", decision.abstain)`;
 
             <div className="flex items-center justify-between pt-2">
               <span className="text-[11px] font-mono text-[#78716C]">
-                Direct local neural execution • Zero cloud dependency
+                Local execution of the rules core • Zero cloud dependency
               </span>
               <button
                 onClick={() => {

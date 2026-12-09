@@ -334,7 +334,7 @@ def build_workflow_router(
         store_ = scorers_or_404()
         tenant_id = tenant["tenant_id"]
         if name == REFUND:
-            raise HTTPException(status_code=422, detail="Refunds use the built-in customer-support network.")
+            raise HTTPException(status_code=422, detail="The built-in refund workflow has no network. Use the refund_request pack, whose network learns from its decided cases.")
         pack_or_404(tenant_id, name)
         cases = [c for c in store.trainable(tenant_id) if c.workflow == name]
         found = encoders()

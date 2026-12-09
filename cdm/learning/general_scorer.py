@@ -1,7 +1,7 @@
 """A neural network for any domain: it scores how likely a person is to choose each action for a case.
 
-The customer-support network (cdm/inference) reads six fixed support-ticket numbers and picks from fixed actions, so
-it cannot serve a loan or an access request. This network reads everything as text instead: the case message, the
+It replaced the old customer-support network, which read six fixed support-ticket numbers and could not serve a loan
+or an access request. This network reads everything as text instead: the case message, the
 facts and records of the case, and the name of each action the workflow allows. So one design fits every domain, and
 it learns only from the decisions people really made in that workflow.
 

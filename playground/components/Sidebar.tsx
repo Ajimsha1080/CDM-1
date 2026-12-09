@@ -198,7 +198,7 @@ export function Sidebar() {
           <span className="text-[#78716C]">{latency === null ? "API unreachable" : `${latency}ms latency`}</span>
         </div>
         <div className="p-2.5 rounded-xl bg-white border border-[#E5E1D6] text-[10px] text-[#57534E] leading-relaxed font-sans flex items-center justify-between shadow-xs">
-          <span className="font-medium text-[#292524]">Neural Production 158M</span>
+          <span className="font-medium text-[#292524]">Rules core • workflow networks in shadow</span>
           <ShieldCheck className="w-3.5 h-3.5 text-[#16A34A]" strokeWidth={1.75} />
         </div>
       </div>

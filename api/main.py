@@ -616,16 +616,6 @@ def list_models(tenant: Dict[str, str] = Depends(authenticate_and_rate_limit)):
             "tasks": ["binary", "choice", "score", "priority", "risk", "predict", "chat"],
             "status": "active",
         },
-        {
-            "id": "cdm-1-general",
-            "name": "CDM-1 decision engine (rules core; networks are learned per workflow)",
-            "object": "model",
-            "created": 1794944000,
-            "owned_by": "cdm-organization",
-            "parameters": None,
-            "tasks": ["binary", "choice", "score", "priority", "risk", "predict", "chat"],
-            "status": "active",
-        },
     ]
     return {
         "object": "list",
@@ -980,7 +970,7 @@ class OpenAIChatMessage(BaseModel):
     content: Any = Field(..., description="Message content string or structured block")
 
 class OpenAIChatCompletionRequest(BaseModel):
-    model: str = Field(default="cdm-1", description="Model identifier (e.g. 'cdm-1', 'cdm-1-general')")
+    model: str = Field(default="cdm-1", description="Model identifier ('cdm-1'); echoed back in the response")
     messages: List[OpenAIChatMessage] = Field(..., description="Conversation history")
     temperature: Optional[float] = Field(default=0.7, description="Sampling temperature")
     max_tokens: Optional[int] = Field(default=1024, description="Maximum tokens")

@@ -94,7 +94,7 @@ def evaluate_predictions(y_true: np.ndarray, y_pred: np.ndarray, y_prob_pos: np.
 def run_comparison(
     train_path: str = "research/datasets/train.jsonl",
     test_path: str = "research/datasets/test.jsonl",
-    model_path: str = "experiments/release/cdm-1-general",
+    model_path: Optional[str] = None,  # kept for older callers; there are no weights to load
     output_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     train_examples = load_dataset_from_disk(train_path)
@@ -176,14 +176,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Compare CDM-1 DecisionEngines against tabular baselines.")
     parser.add_argument("--train", default="research/datasets/train.jsonl")
     parser.add_argument("--test", default="research/datasets/test.jsonl")
-    parser.add_argument("--model-path", default="experiments/release/cdm-1-general")
     parser.add_argument("--output", default=None)
     args = parser.parse_args()
 
     report = run_comparison(
         train_path=args.train,
         test_path=args.test,
-        model_path=args.model_path,
         output_path=args.output,
     )
     print(f"\n=== Engine Comparison (Held-out n={report['sample_size']}, Distinct cases n={report['distinct_sample_size']}) ===")

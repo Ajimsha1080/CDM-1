@@ -187,7 +187,7 @@ function CognitivePlaygroundContent() {
             </span>
           </div>
           <p className="text-xs text-[#78716C] mt-1.5 leading-relaxed">
-            Full 5-stage loop: Perception, Working Memory, Neural Reasoner, Planning Engine, and Safety Verifier.
+            Full 5-stage loop: Perception, Working Memory, Reasoner, Planning Engine, and Safety Verifier.
           </p>
         </div>
 

@@ -115,8 +115,7 @@ def main():
 
         if ready:
             mode = ready_details.get("mode", "verified")
-            params = ready_details.get("parameters", "158M")
-            print(f"[+] CDM-1 REST API is verified and ready at http://127.0.0.1:{BACKEND_PORT} (mode: {mode}, params: {params})")
+            print(f"[+] CDM-1 REST API is verified and ready at http://127.0.0.1:{BACKEND_PORT} (mode: {mode})")
         else:
             print("[!] Warning: Backend readiness probe timed out; proceeding to launch frontend...")
 

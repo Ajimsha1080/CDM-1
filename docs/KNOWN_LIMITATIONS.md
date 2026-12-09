@@ -40,8 +40,8 @@
    - Sandboxed tools (shell, file I/O, network HTTP) run under strict process isolation, path restriction, and timeout limits.
    - Raw terminal interactive commands (e.g., curses, ncurses, interactive shells like `bash -i` or `vim`) are disallowed by design to prevent hanging execution loops.
 
-4. **Offline Model Execution Footprint**:
-   - Loading `model.safetensors` (158.36M parameters) into RAM consumes ~1.8 GB memory on CPU. Systems with less than 4 GB free RAM should deploy in Mode A (Software-Only / Weightless) using deterministic rule-based evaluation.
+4. **Per-Workflow Network Footprint**:
+   - CDM loads no pretrained weights. Each workflow's network is small (hashed-word input, one 64-unit hidden layer) and trains on CPU; an optional text encoder, if installed, adds its own memory cost.
 
 ---
 

@@ -16,7 +16,7 @@ class AdaptationGatekeeper:
 
     def __init__(self, checkpoints_dir: str = "experiments/checkpoints"):
         self.checkpoints_dir = checkpoints_dir
-        self.active_version = "cdm-1-general"
+        self.active_version = "cdm-1"
 
     def create_rollback_snapshot(self, version: str) -> str:
         """Create an immutable snapshot of the active model checkpoint."""

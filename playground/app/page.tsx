@@ -42,30 +42,13 @@ import {
   Tooltip,
 } from "recharts";
 
-const LATENCY_DATA = [
-  { time: "T-50s", value: 18.2, label: "18.2ms" },
-  { time: "T-40s", value: 22.1, label: "22.1ms" },
-  { time: "T-30s", value: 19.5, label: "19.5ms" },
-  { time: "T-20s", value: 24.3, label: "24.3ms" },
-  { time: "T-10s", value: 20.8, label: "20.8ms" },
-  { time: "Now", value: 19.1, label: "19.1ms" },
-];
-
-const CONFIDENCE_DATA = [
-  { time: "T-50s", value: 96.4, label: "96.4%" },
-  { time: "T-40s", value: 94.8, label: "94.8%" },
-  { time: "T-30s", value: 97.2, label: "97.2%" },
-  { time: "T-20s", value: 95.1, label: "95.1%" },
-  { time: "T-10s", value: 96.8, label: "96.8%" },
-  { time: "Now", value: 97.4, label: "97.4%" },
-];
-
-const ACCEPTANCE_GATES = [
-  { id: "g3", title: "Deterministic Policy Gate", desc: "Zero LLM override for destructive & sensitive actions", status: "Enforced" },
-  { id: "g4", title: "Per-Workflow Networks in Shadow", desc: "Each workflow's network is measured against people's decisions and never decides", status: "Shadow" },
-  { id: "g5", title: "Physical Outcome Verifier", desc: "Disk & network state independent observation", status: "Active" },
-  { id: "g6", title: "SQLite WAL Isolation", desc: "Isolated memory, keys, meters, and agent enclaves", status: "Enforced" },
-  { id: "g7", title: "Production Model Trust", desc: "Strict rejection of untrusted unverified model objects", status: "Active" },
+// Safeguards built into the code. They describe the design; none is a runtime check result.
+const SAFEGUARDS = [
+  { id: "g3", title: "Deterministic Policy Gate", desc: "No LLM can override it for destructive & sensitive actions", status: "In code" },
+  { id: "g4", title: "Per-Workflow Networks in Shadow", desc: "Each workflow's network is measured against people's decisions and never decides", status: "In code" },
+  { id: "g5", title: "Physical Outcome Verifier", desc: "Disk & network state observed independently after actions", status: "In code" },
+  { id: "g6", title: "Tenant Isolation", desc: "Separate memory, keys, meters, networks and agent runs per tenant", status: "In code" },
+  { id: "g7", title: "Every Case Waits for a Person", desc: "Workflow proposals, networks and plans never act alone", status: "In code" },
 ];
 
 const ARCHITECTURE_STAGES = [
@@ -119,8 +102,8 @@ export default function DashboardPage() {
   const [quickResult, setQuickResult] = useState<DecisionResponse | null>(null);
   const [quickError, setQuickError] = useState<string | null>(null);
 
-  // Chart Metric Tab
-  const [chartTab, setChartTab] = useState<"latency" | "confidence">("latency");
+  // Round trips from this browser to /v1/ready, measured every 5 s (the last 12 samples)
+  const [latency, setLatency] = useState<{ time: string; value: number }[]>([]);
 
   // Selected Architecture Node for Deep Dive
   const [selectedStage, setSelectedStage] = useState(0);
@@ -151,6 +134,30 @@ export default function DashboardPage() {
     }
     loadDashboard();
   }, []);
+
+  useEffect(() => {
+    let stopped = false;
+    async function sample() {
+      const started = performance.now();
+      try {
+        await cdmApi.getReadiness();
+      } catch {
+        return; // the API is unreachable: no sample rather than a made-up one
+      }
+      if (stopped) return;
+      const value = Math.round((performance.now() - started) * 10) / 10;
+      const time = new Date().toLocaleTimeString([], { hour12: false });
+      setLatency((prev) => [...prev, { time, value }].slice(-12));
+    }
+    sample();
+    const timer = setInterval(sample, 5000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const meanLatency = latency.length ? latency.reduce((sum, p) => sum + p.value, 0) / latency.length : null;
 
   const handleQuickInfer = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -384,7 +391,7 @@ print("Abstention Gate:", decision.abstain)`;
             <div className="text-lg font-bold text-[#1C1917] font-mono flex items-center gap-2">
               <span>{diagnostics?.runtime.device ? diagnostics.runtime.device.toUpperCase() : "CPU"}</span>
               <span className="text-[10px] font-sans font-normal px-2 py-0.2 rounded-md bg-[#F4F1E9] border border-[#E2DDD2] text-[#57534E]">
-                PyTorch 2.12
+                PyTorch {diagnostics?.runtime.torch_version || "?"}
               </span>
             </div>
             <p className="text-xs text-[#78716C] font-mono mt-1">
@@ -392,7 +399,7 @@ print("Abstention Gate:", decision.abstain)`;
             </p>
           </div>
           <div className="text-[10px] text-[#A8A29E] font-mono">
-            Platform: {diagnostics?.runtime.platform || "Windows x64"}
+            Platform: {diagnostics?.runtime.platform || "unknown"}
           </div>
         </div>
 
@@ -507,39 +514,22 @@ print("Abstention Gate:", decision.abstain)`;
             <div className="flex items-center gap-2">
               <Radio className="w-4 h-4 text-[#16A34A]" strokeWidth={1.75} />
               <h2 className="text-xs font-mono uppercase tracking-wider text-[#1C1917] font-semibold">
-                Telemetry Metrics
+                API Latency
               </h2>
             </div>
-            <div className="flex rounded-lg bg-[#F5F2EB] p-0.5 border border-[#E5E1D6]">
-              <button
-                onClick={() => setChartTab("latency")}
-                className={`px-3 py-1 text-[10px] font-mono rounded-md transition ${
-                  chartTab === "latency" ? "bg-white text-[#1C1917] font-semibold shadow-xs" : "text-[#78716C] hover:text-[#1C1917]"
-                }`}
-              >
-                Latency (ms)
-              </button>
-              <button
-                onClick={() => setChartTab("confidence")}
-                className={`px-3 py-1 text-[10px] font-mono rounded-md transition ${
-                  chartTab === "confidence" ? "bg-white text-[#1C1917] font-semibold shadow-xs" : "text-[#78716C] hover:text-[#1C1917]"
-                }`}
-              >
-                Confidence (%)
-              </button>
-            </div>
+            <span className="text-[10px] font-mono text-[#78716C]">Round trip from this browser (ms)</span>
           </div>
 
           <div className="h-48 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart
-                data={chartTab === "latency" ? LATENCY_DATA : CONFIDENCE_DATA}
+                data={latency}
                 margin={{ top: 5, right: 10, left: -20, bottom: 0 }}
               >
                 <defs>
                   <linearGradient id="chartGradient" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor={chartTab === "latency" ? "#1C1917" : "#16A34A"} stopOpacity={0.15} />
-                    <stop offset="95%" stopColor={chartTab === "latency" ? "#1C1917" : "#16A34A"} stopOpacity={0} />
+                    <stop offset="5%" stopColor="#1C1917" stopOpacity={0.15} />
+                    <stop offset="95%" stopColor="#1C1917" stopOpacity={0} />
                   </linearGradient>
                 </defs>
                 <XAxis dataKey="time" stroke="#A8A29E" fontSize={10} tickLine={false} />
@@ -547,7 +537,7 @@ print("Abstention Gate:", decision.abstain)`;
                   stroke="#A8A29E"
                   fontSize={10}
                   tickLine={false}
-                  domain={chartTab === "latency" ? [10, 30] : [90, 100]}
+                  domain={[0, "auto"]}
                 />
                 <Tooltip
                   contentStyle={{
@@ -562,7 +552,7 @@ print("Abstention Gate:", decision.abstain)`;
                 <Area
                   type="monotone"
                   dataKey="value"
-                  stroke={chartTab === "latency" ? "#1C1917" : "#16A34A"}
+                  stroke="#1C1917"
                   strokeWidth={2}
                   fillOpacity={1}
                   fill="url(#chartGradient)"
@@ -572,27 +562,27 @@ print("Abstention Gate:", decision.abstain)`;
           </div>
 
           <div className="flex items-center justify-between text-[11px] font-mono text-[#78716C] pt-2 border-t border-[#EAE7DF]">
-            <span>Mean Latency: 19.1ms</span>
-            <span className="text-[#15803D]">Monte Carlo Variance: 0.002</span>
+            <span>{meanLatency === null ? "No samples yet" : `Mean: ${meanLatency.toFixed(1)} ms`}</span>
+            <span>{latency.length} sample{latency.length === 1 ? "" : "s"} • every 5 s</span>
           </div>
         </div>
 
-        {/* 7 Enterprise Acceptance Gates (6 cols) */}
+        {/* Built-in safeguards (6 cols) */}
         <div className="lg:col-span-6 luxury-card rounded-2xl p-6 space-y-4">
           <div className="flex items-center justify-between border-b border-[#EAE7DF] pb-3">
             <div className="flex items-center gap-2">
               <CheckCheck className="w-4 h-4 text-[#16A34A]" strokeWidth={1.75} />
               <h2 className="text-xs font-mono uppercase tracking-wider text-[#1C1917] font-semibold">
-                Production Acceptance Gates (7/7)
+                Built-in Safeguards
               </h2>
             </div>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#EDF7F2] text-[#166534] border border-[#B7E4C7] font-bold">
-              ALL PASSED
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#F5F2EB] text-[#57534E] border border-[#E5E1D6]">
+              by design; see tests
             </span>
           </div>
 
           <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-            {ACCEPTANCE_GATES.map((gate) => (
+            {SAFEGUARDS.map((gate) => (
               <div
                 key={gate.id}
                 className="flex items-center justify-between p-2.5 rounded-xl bg-[#FAF9F5] border border-[#EBE7DE] text-xs"
@@ -619,7 +609,7 @@ print("Abstention Gate:", decision.abstain)`;
           <h2 className="text-xs font-mono uppercase text-[#78716C] tracking-wider">
             Operational Cognitive Scenarios
           </h2>
-          <span className="text-[11px] font-mono text-[#78716C]">Empirical benchmark presets</span>
+          <span className="text-[11px] font-mono text-[#78716C]">Example scenarios</span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

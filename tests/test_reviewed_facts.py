@@ -92,3 +92,16 @@ def test_export_keeps_only_allowed_unflagged_fully_reviewed_refund_cases(client)
     rows = list(reviewed_rows(client.store.trainable("t")))
     assert [r["id"] for r in rows] == [good]
     assert rows[0]["synthetic"] is False and {k: rows[0][k] for k in REVIEWED} == REVIEWED
+
+
+def test_export_works_for_any_workflow(tmp_path):
+    from cdm.learning.human_decisions import HumanDecisionStore as Store
+
+    store = Store(str(tmp_path / "w.db"))
+    answers = {"wants_more_time": "yes", "hardship_stated": "yes", "disputes_debt": "no"}
+    for workflow, facts in (("loan_hardship", answers), ("loan_hardship", None), ("access_request", {"names_system": "yes"})):
+        case = store.create(tenant_id="t", workflow=workflow, text="I lost my job.", details={}, assessment={},
+                            proposed_action="x", training_allowed=True)
+        store.decide("t", case.case_id, "offer_payment_plan", "ana", None, facts)
+    rows = list(reviewed_rows(store.trainable("t", workflow="loan_hardship"), "loan_hardship"))
+    assert len(rows) == 1 and {k: rows[0][k] for k in answers} == answers and rows[0]["synthetic"] is False

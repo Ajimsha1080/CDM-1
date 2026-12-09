@@ -79,9 +79,17 @@ export CDM_TEXT_ENCODER_DOWNLOAD=1                               # once, to fetc
 
 It is then used for memory search, by the per-workflow networks trained after it loads, and, if you also set them,
 for `CDM_SEMANTIC_PRECEDENTS=1` (past cases) and `CDM_SEMANTIC_DOC_SEARCH=1` (documents). `GET /v1/diagnostics`
-shows `model.text_encoder`: the model, or why it did not load (the server then keeps using hashed words). On the
-AI-made refund messages, MiniLM read facts about as well as ModernBERT-base (149M) at a tenth of the time: see
-[TEXT_ENCODERS.md](TEXT_ENCODERS.md).
+shows `model.text_encoder`: the model, or why it did not load (the server then keeps using hashed words).
+
+Which encoder is best depends on the domain. On AI-made messages of three domains ([TEXT_ENCODERS.md](TEXT_ENCODERS.md)),
+MiniLM did best on loan messages and ModernBERT-base (149M, ten times slower) on access requests, with refunds a tie.
+Before turning one on, measure it on your own reviewed cases:
+
+```bash
+python scripts/export_reviewed_facts.py --workflow loan_hardship --output reviewed.jsonl
+# split it into older (train) and newer (test) cases, then:
+python scripts/measure_text_encoders.py --train train.jsonl --test test.jsonl --out my_encoders.md
+```
 
 ---
 

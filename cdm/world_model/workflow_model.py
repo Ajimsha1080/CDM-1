@@ -204,6 +204,53 @@ def _known(value: Any, kind: str) -> bool:
     return isinstance(value, bool) if kind == "bool" else _is_number(value) and value >= 0
 
 
+def plan_for_goal(goal: Any, imagined: Optional[Dict[str, Any]], proposed: str) -> Optional[Dict[str, Any]]:
+    """Ranks the actions by the goal, from the world model's predictions for this case. Shown only, never chosen.
+
+    An action is ranked only when every outcome the goal weighs is predicted for it; the others are listed as unranked.
+    """
+    if goal is None or not imagined:
+        return None
+    ranked, unranked = [], []
+    for action, predicted in imagined["actions"].items():
+        if not all(name in predicted for name in goal.weights):
+            unranked.append(action)
+            continue
+        score = 0.0
+        for name, weight in goal.weights.items():
+            p = predicted[name]
+            score += weight * (p["probability"] if "probability" in p else p["hours"])
+        bases = sorted({predicted[name]["basis"] for name in goal.weights})
+        ranked.append({"action": action, "goal_score": round(score, 4), "basis": bases})
+    if not ranked:
+        return None
+    ranked.sort(key=lambda r: r["goal_score"], reverse=True)
+    best = ranked[0]["action"]
+    return {
+        "goal": goal.model_dump(), "ranked": ranked, "unranked": sorted(unranked), "best_for_goal": best,
+        "agrees_with_proposal": best == proposed, "used_for_decision": False, "note": NOTE,
+    }
+
+
+def plan_check(goal: Any, cases: Sequence[Any], min_group: int = MIN_ACTION_CASES) -> Optional[Dict[str, Any]]:
+    """How the goal was met on decided cases that carried a plan: where the person chose the plan's best action, and
+    where they did not. An observational comparison (people chose for reasons), not a controlled test."""
+    if goal is None:
+        return None
+    groups: Dict[str, List[float]] = {"followed": [], "not_followed": []}
+    for case in cases:
+        plan = (case.assessment or {}).get("plan") or {}
+        outcome = case.outcome or {}
+        if not plan.get("best_for_goal") or not all(_known(outcome.get(n), "number" if n in NUMBER_OUTCOMES else "bool") for n in goal.weights):
+            continue
+        realized = sum(w * float(outcome[n]) for n, w in goal.weights.items())
+        groups["followed" if case.human_action == plan["best_for_goal"] else "not_followed"].append(realized)
+    out: Dict[str, Any] = {"note": "Observational: people chose each action for a reason; not a controlled test."}
+    for name, values in groups.items():
+        out[name] = {"cases": len(values), "mean_goal_met": round(float(np.mean(values)), 4) if len(values) >= min_group else None}
+    return out
+
+
 class WorldModelCache:
     """Rebuilds a workflow's model only when its recorded outcomes or its pack version change."""
 

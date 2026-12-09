@@ -163,6 +163,33 @@ class Rule(BaseModel):
     reason: str = Field(..., min_length=1, max_length=300, description="May include {record.x} and {policy.y}")
 
 
+# Outcomes a person can record on a decided case (POST .../outcome), which a goal can weigh
+OUTCOMES = ("resolved", "reopened", "success", "hours_to_resolve")
+
+
+class Goal(BaseModel):
+    """What the workflow is trying to achieve, as weights on recorded outcomes.
+
+    An action's goal score is the sum of weight x predicted outcome: the chance for resolved, reopened and success,
+    and hours for hours_to_resolve. For example {"resolved": 1, "reopened": -1, "hours_to_resolve": -0.01}.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    description: str = Field(default="", max_length=300)
+    weights: Dict[str, float] = Field(..., min_length=1, max_length=len(OUTCOMES))
+
+    @field_validator("weights")
+    @classmethod
+    def known_outcomes(cls, v: Dict[str, float]) -> Dict[str, float]:
+        unknown = set(v) - set(OUTCOMES)
+        if unknown:
+            raise ValueError(f"Goal weights can name only {list(OUTCOMES)}, not {sorted(unknown)}.")
+        for name, w in v.items():
+            if w != w or not -10.0 <= w <= 10.0 or w == 0:
+                raise ValueError(f"Goal weight for '{name}' must be a non-zero number from -10 to 10.")
+        return v
+
+
 class WorkflowPack(BaseModel):
     """A business's own decision workflow. Rules are tried in order; the first that matches gives the proposal."""
     model_config = ConfigDict(extra="forbid")
@@ -177,6 +204,7 @@ class WorkflowPack(BaseModel):
     rules: List[Rule] = Field(..., min_length=1, max_length=100)
     default_action: str = HUMAN_REVIEW
     default_reason: str = Field(default="No rule matched this case.", max_length=300)
+    goal: Optional[Goal] = Field(default=None, description="Optional: what outcomes to aim for; actions are ranked by it, never chosen")
 
     @field_validator("questions")
     @classmethod
@@ -275,6 +303,8 @@ class CaseAssessment(BaseModel):
     neural_shadow: Optional[Dict[str, Any]] = None
     # The workflow's world model: for each action, what tended to follow on similar cases. Never changes the action
     predicted_outcomes: Optional[Dict[str, Any]] = None
+    # The pack's goal applied to those predictions: actions ranked by it. Never changes the action
+    plan: Optional[Dict[str, Any]] = None
 
 
 def text_signals(text: str, question_names: List[str]) -> List[str]:

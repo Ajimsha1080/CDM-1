@@ -10,8 +10,10 @@ from fastapi.testclient import TestClient
 from api.workflows import EXAMPLES_DIR, build_workflow_router
 from cdm.learning.human_decisions import HumanDecisionStore
 from cdm.workflows.pack_store import PackStore
-from cdm.workflows.packs import load_pack
-from cdm.world_model.workflow_model import MIN_ACTION_CASES, WorkflowWorldModel
+from cdm.workflows.packs import OUTCOMES, Goal, load_pack
+from cdm.world_model.workflow_model import (
+    BOOL_OUTCOMES, MIN_ACTION_CASES, NUMBER_OUTCOMES, WorkflowWorldModel, plan_for_goal,
+)
 
 LOAN = load_pack(f"{EXAMPLES_DIR}/loan_hardship.json")
 PLAN, DECLINE = "offer_payment_plan", "decline_plan"
@@ -39,9 +41,11 @@ def _history(store, tenant="a", n=60, seed=7):
     for i in range(n):
         hardship = "yes" if i % 2 == 0 else "no"
         if i % 3 == 2:
-            _add(store, tenant, DECLINE, hardship, {"resolved": rng.random() < 0.5, "hours_to_resolve": 30.0})
+            _add(store, tenant, DECLINE, hardship, {"resolved": rng.random() < 0.5, "reopened": False, "hours_to_resolve": 30.0})
         else:
-            _add(store, tenant, PLAN, hardship, {"resolved": hardship == "yes", "hours_to_resolve": 10.0 if hardship == "yes" else 50.0})
+            _add(store, tenant, PLAN, hardship, {
+                "resolved": hardship == "yes", "reopened": False, "hours_to_resolve": 10.0 if hardship == "yes" else 50.0,
+            })
 
 
 @pytest.fixture
@@ -147,3 +151,61 @@ def test_world_model_endpoint_reports_what_it_learned(client):
     assert body["used_for_decision"] is False
     assert body["outcomes"]["resolved"]["used"] == "this_case" and body["outcomes"]["resolved"]["test_cases"] >= 5
     assert client.get("/v1/workflows/no_such_flow/world-model").status_code == 404
+
+
+# --- Goals and plans -------------------------------------------------------------------------------------------
+
+def test_the_world_model_covers_every_outcome_a_goal_can_weigh():
+    assert set(BOOL_OUTCOMES) | set(NUMBER_OUTCOMES) == set(OUTCOMES)
+
+
+@pytest.mark.parametrize("weights, message", [
+    ({"profit": 1.0}, "can name only"), ({"resolved": 0.0}, "non-zero"), ({"resolved": 11.0}, "from -10 to 10"), ({}, "at least 1"),
+])
+def test_goals_name_only_recorded_outcomes_with_sensible_weights(weights, message):
+    with pytest.raises(ValueError, match=message):
+        Goal(weights=weights)
+
+
+def test_the_plan_ranks_actions_by_the_goal_for_this_case(store):
+    _history(store)
+    model = WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship"))
+    goal = Goal(weights={"resolved": 1.0, "reopened": -1.0})
+    records = {"balance": 1200.0, "days_overdue": 20, "plans_last_year": 0}
+    with_hardship = plan_for_goal(goal, model.imagine(_facts("yes"), records), PLAN)
+    assert with_hardship["best_for_goal"] == PLAN and with_hardship["agrees_with_proposal"] is True
+    without = plan_for_goal(goal, model.imagine(_facts("no"), records), "human_review")
+    assert without["best_for_goal"] == DECLINE and without["agrees_with_proposal"] is False
+    assert [r["action"] for r in without["ranked"]] == [DECLINE, PLAN] and without["used_for_decision"] is False
+
+
+def test_actions_missing_an_outcome_the_goal_needs_are_not_ranked(store):
+    _history(store)
+    model = WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship"))
+    assert plan_for_goal(Goal(weights={"success": 1.0}), model.imagine(_facts("yes"), {}), PLAN) is None
+    assert plan_for_goal(None, model.imagine(_facts("yes"), {}), PLAN) is None
+
+
+def test_new_cases_carry_the_plan_and_keep_the_rules_proposal(client):
+    assert _new_case(client)["assessment"]["plan"] is None  # nothing recorded yet
+    _history(client.store)
+    case = _new_case(client, hardship="no")
+    plan = case["assessment"]["plan"]
+    assert plan["goal"]["weights"] == {"resolved": 1.0, "reopened": -1.0}  # the loan example pack's goal
+    assert plan["best_for_goal"] == DECLINE and plan["used_for_decision"] is False
+    assert case["proposed_action"] != DECLINE  # the plan is shown; the rules' proposal stands
+
+
+def test_plan_check_compares_cases_that_followed_the_plan_with_those_that_did_not(client):
+    _history(client.store)
+    for i in range(12):
+        hardship = "yes" if i % 2 == 0 else "no"
+        case = _new_case(client, hardship=hardship)
+        chosen = PLAN if i % 3 else DECLINE
+        cid = case["case_id"]
+        client.post(f"/v1/workflows/loan_hardship/cases/{cid}/decision", json={"action": chosen, "operator_id": "jo"})
+        client.post(f"/v1/workflows/loan_hardship/cases/{cid}/outcome",
+                    json={"resolved": chosen == case["assessment"]["plan"]["best_for_goal"], "reopened": False})
+    check = client.get("/v1/workflows/loan_hardship/world-model").json()["plan_check"]
+    assert check["followed"]["mean_goal_met"] == 1.0 and check["not_followed"]["mean_goal_met"] == 0.0
+    assert check["followed"]["cases"] + check["not_followed"]["cases"] == 12 and "Observational" in check["note"]

@@ -29,5 +29,6 @@
      "reason": "Active employee, manager approved, low-sensitivity system and a work reason given."}
   ],
   "default_action": "request_info",
-  "default_reason": "A work reason is needed."
+  "default_reason": "A work reason is needed.",
+  "goal": {"description": "Close requests quickly without them being reopened.", "weights": {"resolved": 1.0, "reopened": -1.0, "hours_to_resolve": -0.01}}
 }

@@ -36,5 +36,6 @@
      "reason": "Hardship stated, within the balance limit of {policy.max_plan_balance} and the overdue limit."}
   ],
   "default_action": "human_review",
-  "default_reason": "No hardship is stated; a person decides."
+  "default_reason": "No hardship is stated; a person decides.",
+  "goal": {"description": "Settle hardship cases so they stay settled.", "weights": {"resolved": 1.0, "reopened": -1.0}}
 }

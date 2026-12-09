@@ -61,5 +61,6 @@
      "reason": "Within the {policy.refund_window_days}-day window and the {policy.max_refund_amount} limit; required facts are present."}
   ],
   "default_action": "human_review",
-  "default_reason": "No rule matched this case; a person decides."
+  "default_reason": "No rule matched this case; a person decides.",
+  "goal": {"description": "Resolve refund requests so customers do not come back.", "weights": {"resolved": 1.0, "reopened": -1.0}}
 }

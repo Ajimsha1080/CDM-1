@@ -24,7 +24,7 @@ from cdm.workflows.packs import (
     NAME_PATTERN, RESERVED_PACK_NAMES, WorkflowPack, apply_precedents, assess_case, extract_facts, load_pack,
 )
 from cdm.workflows.refund import FACT_QUESTIONS, Answer, extract_facts_with_llm
-from cdm.world_model.workflow_model import WorldModelCache
+from cdm.world_model.workflow_model import WorldModelCache, plan_check, plan_for_goal
 
 EXAMPLES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cdm", "workflows", "examples")
 REFUND = "refund"
@@ -217,6 +217,9 @@ def build_workflow_router(
                 {k: f.answer.value for k, f in assessment.facts.items()}, records,
             ),
         })
+        assessment = assessment.model_copy(update={
+            "plan": plan_for_goal(pack.goal, assessment.predicted_outcomes, assessment.action),
+        })
         case = store.create(
             tenant_id=tenant_id, workflow=name, text=req.text,
             details={"records": records, "policy": policy, "pack_version": version, "actions": pack.final_actions},
@@ -358,7 +361,12 @@ def build_workflow_router(
         """What this workflow's world model learned from recorded outcomes, and how it did on held-out cases."""
         tenant_id = tenant["tenant_id"]
         version, pack = pack_or_404(tenant_id, name)
-        return {**world_models.get(store, tenant_id, name, version, pack).report(), "used_for_decision": False}
+        return {
+            **world_models.get(store, tenant_id, name, version, pack).report(),
+            "goal": pack.goal.model_dump() if pack.goal else None,
+            "plan_check": plan_check(pack.goal, store.trainable(tenant_id, workflow=name)),
+            "used_for_decision": False,
+        }
 
     @router.get("/{name}/neural")
     def network_status(name: str = WorkflowName, tenant: Dict[str, Any] = Depends(authenticate)):

@@ -174,3 +174,24 @@ GET    /v1/workflows/{name}/world-model    # per outcome: cases used, held-out e
 - An action with fewer than 5 recorded outcomes gets no prediction, and `request_info` gets one only once it has 5.
 - **These are associations, not causes.** People chose each action for a reason, so an action rarely chosen for cases
   like this one has little evidence behind it. **It never changes the proposed action.**
+
+## 8. A goal for your workflow, and a plan for each case
+
+A pack can say what it is trying to achieve, as weights on the outcomes you record:
+
+```json
+"goal": {"description": "Settle hardship cases so they stay settled.", "weights": {"resolved": 1.0, "reopened": -1.0}}
+```
+
+Weights name only `resolved`, `reopened`, `success` (counted as the chance, 0 to 1) and `hours_to_resolve` (counted in
+hours, so give it a small weight such as -0.01); each is a non-zero number from -10 to 10. All three example packs
+carry a goal.
+
+Every new case then carries `assessment.plan`: the world model's predictions for this case, scored by the goal, with
+the actions ranked, `best_for_goal`, and `agrees_with_proposal`. An action is ranked only when every outcome the goal
+weighs is predicted for it; the rest are listed as `unranked`. With nothing predicted yet, `plan` is null.
+**The plan is shown only: `used_for_decision` is always false and the rules' proposal stands.**
+
+`GET .../world-model` adds `plan_check`: on decided cases that carried a plan and have the goal's outcomes recorded,
+how well the goal was met where the person chose `best_for_goal` and where they did not (each group needs 5 cases).
+This is an observational comparison, since people chose each action for a reason, and not a controlled test.

@@ -1,42 +1,31 @@
 # CDM-1 End-to-End Verification Record
 
 > [!NOTE]
-> **Synthetic Data & Weights Disclosure**: Verification scenarios use synthetic data, and pretrained model weights (`model.safetensors`) are not included in this git repository (downloaded/trained separately or evaluated in rule-fallback mode during development).
+> Generated from live command output. Verification scenarios use synthetic data. CDM ships no pretrained network:
+> the decision core is rules, and each workflow's own network runs in shadow only.
 
 ## Environment Details
-- **Date / Timestamp**: 2026-11-09 15:57:28 +05:30
-- **Git Commit Baseline**: `8b1b57b`
-- **Branch**: `main`
-- **OS Platform**: Microsoft Windows 11 Enterprise (Build 10.0.26100)
+- **Date / Timestamp**: 2026-12-10 00:40:21 +0530
+- **Git Commit**: `bceb2ba`
+- **Branch**: `feat/general-only`
+- **OS Platform**: Windows-11-10.0.26300-SP0
 - **Python Version**: Python 3.14.0
-- **FastAPI / Starlette Runtime**: TestClient ASGI lifespan harness
-- **ModernBERT Backbone**: `experiments/release/cdm-1-general` (weights loaded: 134/134 tensors)
-- **Docker Verification Status (`scripts/smoke_test.sh --docker`)**:
-  - **Status**: **NOT YET RUN** on local host.
-  - **Reason**: Local Windows host environment Docker daemon is stopped / offline (`failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.`).
-  - **Policy**: Per `CLAUDE.md`, results are never simulated or fabricated. Docker verification runs in containerized CI (`.github/workflows/ci.yml`).
+- **Docker verification**: not run on this host (tests marked `requires_docker` were deselected).
 
 ---
 
-## 1. Release Manifest Cryptographic Verification
+## 1. Test Suite (zero skips)
 
-### Command Executed
-```powershell
-python scripts/check_manifest_integrity.py
+### Commands Executed
+```bash
+pytest -rs --strict-markers -m "not requires_docker" --junitxml=test-results.xml
+python scripts/check_no_skips.py test-results.xml
 ```
 
-### Verbatim Output
+### Verbatim Output (summary lines)
 ```text
-[*] Verifying Ed25519 signature of release_manifest.json...
-    [+] Ed25519 signature is VALID.
-    [+] Architecture fields match config.json exactly.
-    [+] config.json verified (1518 bytes, SHA-256: 4dcf8cb656a594c5...)
-    [+] feature_schema.json verified (2839 bytes, SHA-256: 3e5e8f4e7c58786c...)
-    [+] model.safetensors verified (633465536 bytes, SHA-256: 9fab839b607312d4...)
-    [+] tokenizer.json verified (3583228 bytes, SHA-256: 6c8aaa9a542084f2...)
-    [+] tokenizer_config.json verified (397 bytes, SHA-256: 8d895c33fed683bb...)
-
-[+] Manifest integrity check PASSED (5 files verified, signature verified).
+679 passed, 6 deselected, 6 warnings in 165.50s (0:02:45)
+[+] TEST GATE PASSED: 0 skipped, 0 failed, 0 errors out of 679 executed tests in test-results.xml.
 ```
 
 ---
@@ -44,68 +33,72 @@ python scripts/check_manifest_integrity.py
 ## 2. In-Process End-to-End Verification Smoke Test
 
 ### Command Executed
-```powershell
-python scripts/smoke_test.py
+```bash
+CDM_ENV=development CDM_HMAC_SECRET=<throwaway local secret> python scripts/smoke_test.py
 ```
 
 ### Verbatim Output
 ```text
+C:\Users\91730\AppData\Local\Programs\Python\Python314\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+2026-12-10 00:40:18,467 [INFO] [cdm.api] Starting the CDM decision core (rules; production_mode=False)...
+2026-12-10 00:40:19,130 [WARNING] [cdm.llm] GROQ_API_KEY is not set: using the deterministic MOCK LLM. Agent actions are scripted, not model-generated. Set CDM_REQUIRE_REAL_LLM=1 to refuse to start instead.
+2026-12-10 00:40:19,140 [INFO] [cdm.api] CDM decision core and cognitive engine started.
+2026-12-10 00:40:19,147 [INFO] [httpx] HTTP Request: GET http://testserver/v1/ready "HTTP/1.1 200 OK"
+2026-12-10 00:40:19,195 [INFO] [httpx] HTTP Request: POST http://testserver/v1/decisions "HTTP/1.1 200 OK"
+2026-12-10 00:40:19,350 [ERROR] [cdm.execution.tools] Error executing tool 'read_file': File not found: status.txt
+2026-12-10 00:40:19,350 [INFO] [cdm.agent.loop] Run run_19f3617f235c436ea499202ab3b6fb80: Step 1 action 'read_file' failed. Triggering replanning...
+2026-12-10 00:40:19,522 [ERROR] [cdm.execution.tools] Error executing tool 'read_file': File not found: status.txt
+2026-12-10 00:40:19,522 [INFO] [cdm.agent.loop] Run run_19f3617f235c436ea499202ab3b6fb80: Step 2 action 'read_file' failed. Triggering replanning...
+2026-12-10 00:40:19,698 [WARNING] [cdm.agent.loop] Run run_19f3617f235c436ea499202ab3b6fb80: Step 3 loop detected for action 'read_file'. Halting repeated action.
+2026-12-10 00:40:19,728 [WARNING] [cdm.agent.loop] Run run_19f3617f235c436ea499202ab3b6fb80: Metacognitive recurring failure threshold exceeded (3 failures).
+2026-12-10 00:40:19,765 [INFO] [httpx] HTTP Request: POST http://testserver/v1/agent/runs "HTTP/1.1 200 OK"
 ======================================================================
 CDM-1 END-TO-END VERIFICATION SMOKE TEST
 ======================================================================
-[transformers] ModernBertModel LOAD REPORT from: answerdotai/ModernBERT-base
-Key               | Status     |  | 
-------------------+------------+--+-
-head.norm.weight  | UNEXPECTED |  | 
-decoder.bias      | UNEXPECTED |  | 
-head.dense.weight | UNEXPECTED |  | 
-
-Notes:
-- UNEXPECTED: can be ignored when loading from different task/architecture; not ok if you expect identical arch.
-[cdm.api] CDM-1 Model and Cognitive Engine loaded successfully and verified for production inference.
 
 [Step 1] Checking service readiness probe (/v1/ready)...
-    [+] /v1/ready status: ready (mode=neural)
+    [+] /v1/ready status: ready (mode=None)
 
 [Step 2] Generating Tenant API Key via PersistentApiKeyManager...
-    [+] Generated API Key: cdm_develope... (hash=f3b4326dc5278729...)
+    [+] Generated API Key: cdm_develope... (hash=80d3ea547cedee68...)
 
 [Step 3] Submitting operational decision request to POST /v1/decisions...
-    [+] Decision ID: dec_fdc240a8031c43e3bd7524dc4ebcac14
-    [+] Decision:    YES (conf=0.9937188625335693)
-    [+] Score:       88.67 | Risk: 0.0167
+    [+] Decision ID: dec_2806369b9758448e835a292b558f8812
+    [+] Decision:    YES (conf=0.7)
+    [+] Score:       None | Risk: 0.3
 
 [Step 4] Submitting multi-turn agent task to POST /v1/agent/runs...
-    [+] Agent Run ID:     run_5b951474df5942baa674f72a341c8722
-    [+] Final Status:     loop_detected
+    [+] Agent Run ID:     run_19f3617f235c436ea499202ab3b6fb80
+    [+] Final Status:     waiting_for_approval
     [+] Steps Executed:   4
-    [+] Accumulated Cost: $0.0726
+    [+] Accumulated Cost: $0.0006
     [+] Recorded Steps in Run History: 4
         - Step 1: Action='None' | Gate='allow' | Success=False
         - Step 2: Action='None' | Gate='allow' | Success=False
         - Step 3: Action='None' | Gate='blocked_loop' | Success=False
-        - Step 4: Action='None' | Gate='blocked_loop' | Success=False
+        - Step 4: Action='None' | Gate='suspend_systemic_failure' | Success=False
 
 [Step 5] Cryptographic HMAC Provenance Verification on Audit Trail...
     [+] HMAC Signature Verification: PASSED (All step signatures verified)
 
 [Step 6] Full Provenance Chain:
     --- Step 1 Provenance ---
-        Execution ID:   run_5b951474df5942baa674f72a341c8722_step_1
+        Execution ID:   run_19f3617f235c436ea499202ab3b6fb80_step_1_seq_1
         Tenant ID:      tenant_smoke_test
         Key ID:         cdm-prov-v1
         Model:          CDM-1-Control-Loop (v1.0.0)
-        Payload Hash:   ddccc9199a48c07761218e49770cbaa173b270254b58e02c8261266ee3056a24
-        HMAC Signature: 4c4261d033c8b1b4e7eb6f4c195c874dd10dd8ca40e54dbfd49c3877311bebc2
-        Timestamp:      1794220044.8245058
+        Payload Hash:   d375a0979d7ce802fb848b5c94838919e348854456135e2e91344bb35f725efe
+        HMAC Signature: 2e28b6cdd9c2cc612261fa9d58a7873596349714890a02355c8e4e24067f517e
+        Timestamp:      1796843419.4413955
     --- Step 2 Provenance ---
-        Execution ID:   run_5b951474df5942baa674f72a341c8722_step_2
+        Execution ID:   run_19f3617f235c436ea499202ab3b6fb80_step_2_seq_2
         Tenant ID:      tenant_smoke_test
         Key ID:         cdm-prov-v1
         Model:          CDM-1-Control-Loop (v1.0.0)
-        Payload Hash:   2ad3ed719bfad4199d0d777c86207391467c2df55c139a573ebdc149cf64cbbb
-        HMAC Signature: 97471efdd4776d9676d3e339b4d36774ddc19612c8d1ab03731cdc9b6fccfab7
-        Timestamp:      1794220044.856227
+        Payload Hash:   8549d3ee3ecc237e2a33133f85270d6099bc27eef9ee803735ef98b47e0320a6
+        HMAC Signature: 13eac781224c1eef32ce9ce3bafc4b3ec02cad314709909e5edcd24ae5c2182e
+        Timestamp:      1796843419.6141727
 
 ======================================================================
 RESULT: PASS — All end-to-end smoke tests and HMAC verifications succeeded.

@@ -12,6 +12,6 @@ requests>=2.31.0
 pytest>=7.4.0
 httpx>=0.24.0
 cryptography>=41.0.0
-pypdf>=4.0.0
+pypdf>=6.21.4
 python-docx>=1.1.0
 python-multipart>=0.0.9

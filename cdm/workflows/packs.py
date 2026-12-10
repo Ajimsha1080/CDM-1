@@ -305,6 +305,8 @@ class CaseAssessment(BaseModel):
     predicted_outcomes: Optional[Dict[str, Any]] = None
     # The pack's goal applied to those predictions: actions ranked by it. Never changes the action
     plan: Optional[Dict[str, Any]] = None
+    # Whether past decided cases are a guide to this one (far from all of them, or most facts unknown)
+    familiarity: Optional[Dict[str, Any]] = None
 
 
 def text_signals(text: str, question_names: List[str]) -> List[str]:

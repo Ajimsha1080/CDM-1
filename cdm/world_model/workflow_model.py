@@ -10,15 +10,23 @@ It is honest about what it knows:
   at least 99% of resamples of those cases (a lucky win on a few cases is not enough); otherwise the per-action
   average is shown, and it says which one it shows.
 - An action with too few recorded outcomes gets no prediction at all.
+- With enough cases a small neural network challenges the case model on the same held-out cases, and replaces it only
+  if it beats it in at least 99% of resamples too; the report says which model is used and why.
+- For each new case it also says whether past cases are a guide to it at all: a case far from every past decided case,
+  or with most facts unknown, is marked unfamiliar.
 - These are patterns in past outcomes, not proof that an action causes them: people chose each action for a reason.
 - It never changes the proposed action.
 """
 
 import threading
+import warnings
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression, Ridge
+from sklearn.neighbors import NearestNeighbors
+from sklearn.neural_network import MLPClassifier, MLPRegressor
 
 from cdm.workflows.packs import WorkflowPack
 
@@ -30,6 +38,10 @@ TEST_SHARE = 0.2
 MIN_ACTION_CASES = 5  # an action with fewer recorded outcomes gets no prediction
 BOOTSTRAP_ROUNDS = 1000
 REQUIRED_WIN_SHARE = 0.99  # the case model must beat the average in this share of resamples of the held-out cases
+MIN_NEURAL_CASES = 100  # cases with this outcome known, before the neural network challenges the case model
+NEURAL_HIDDEN = (32,)
+FAMILIAR_SHARE = 0.99  # a new case is unfamiliar when it is farther from past cases than this share of past cases are
+MAX_REFERENCE_CASES = 5000  # the most recent decided cases a new case is compared with
 NOTE = "Patterns in this workflow's past outcomes, not proof that an action causes them. Never changes the proposal."
 
 State = Tuple[Dict[str, str], Dict[str, Any]]  # (facts: question -> yes/no/unknown, records: name -> value)
@@ -80,12 +92,27 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value
 
 
+class _NeuralRegressor:
+    """A small network for hours: learns the scaled target, answers in hours."""
+
+    def __init__(self, X: np.ndarray, y: np.ndarray):
+        self.mean, self.std = float(np.mean(y)), float(np.std(y)) or 1.0
+        self.net = MLPRegressor(hidden_layer_sizes=NEURAL_HIDDEN, alpha=1e-3, batch_size=min(512, len(y)), learning_rate_init=0.01, max_iter=200, random_state=0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            self.net.fit(X, (y - self.mean) / self.std)
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        return self.net.predict(X) * self.std + self.mean
+
+
 class _OutcomeModel:
     """One outcome: a model of this case and action, measured against the per-action average on held-out cases."""
 
     def __init__(self, name: str, kind: str):
         self.name, self.kind = name, kind
         self.model: Any = None
+        self.case_model = ""  # "linear" or "neural", once a case model is used
         self.averages: Dict[str, float] = {}
         self.support: Dict[str, int] = {}
         self.report: Dict[str, Any] = {}
@@ -96,6 +123,16 @@ class _OutcomeModel:
                 return None  # every case had the same result: nothing to separate
             return LogisticRegression(C=1.0, max_iter=2000).fit(X, y)
         return Ridge(alpha=1.0).fit(X, y)
+
+    def _fit_neural(self, X: np.ndarray, y: np.ndarray) -> Any:
+        if self.kind == "bool":
+            if len(set(y.tolist())) < 2:
+                return None
+            net = MLPClassifier(hidden_layer_sizes=NEURAL_HIDDEN, alpha=1e-3, batch_size=min(512, len(y)), learning_rate_init=0.01, max_iter=200, random_state=0)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", ConvergenceWarning)
+                return net.fit(X, y)
+        return _NeuralRegressor(X, y)
 
     def _predict(self, model: Any, X: np.ndarray) -> np.ndarray:
         if self.kind == "bool":
@@ -148,11 +185,41 @@ class _OutcomeModel:
             "average_error": round(float(average_losses.mean()), 4), "win_share": round(win_share, 3),
         })
         if win_share >= REQUIRED_WIN_SHARE:
-            self.model = self._fit(X, y)  # measured on held-out cases; then learn from all of them
-            self.report["used"] = "this_case"
+            self.model, self.case_model = self._fit(X, y), "linear"  # measured on held-out cases; then learn from all
+            self.report.update({"used": "this_case", "case_model": "linear"})
+            reference, reference_name = model_losses, "linear"
         else:
             self.report["used"] = "action_average"
             self.report["reason"] = f"The case model did not beat the per-action average in {REQUIRED_WIN_SHARE:.0%} of resamples of the held-out cases."
+            reference, reference_name = average_losses, "action_average"
+        self._challenge(X, y, train_idx, test_idx, reference, reference_name)
+
+    def _challenge(self, X: np.ndarray, y: np.ndarray, train_idx: slice, test_idx: slice,
+                   reference: np.ndarray, reference_name: str) -> None:
+        """The neural network against whatever is used now, on the same held-out cases and by the same rule."""
+        n = len(y)
+        if n < MIN_NEURAL_CASES:
+            self.report["neural"] = {"tried": False, "reason": f"The neural network needs at least {MIN_NEURAL_CASES} cases with this outcome; there are {n}."}
+            return
+        net = self._fit_neural(X[train_idx], y[train_idx])
+        if net is None:
+            self.report["neural"] = {"tried": False, "reason": "Every training case had the same result."}
+            return
+        net_losses = self._losses(self._predict(net, X[test_idx]), y[test_idx])
+        win_share = self._win_share(net_losses, reference)
+        result = {
+            "tried": True, "hidden_units": list(NEURAL_HIDDEN), "error": round(float(net_losses.mean()), 4),
+            "compared_with": reference_name, "win_share": round(win_share, 3),
+        }
+        if win_share >= REQUIRED_WIN_SHARE:
+            self.model, self.case_model = self._fit_neural(X, y), "neural"
+            self.report.update({"used": "this_case", "case_model": "neural"})
+            self.report.pop("reason", None)
+            result["used"] = True
+        else:
+            result["used"] = False
+            result["reason"] = f"It did not beat the {reference_name.replace('_', ' ')} in {REQUIRED_WIN_SHARE:.0%} of resamples of the held-out cases."
+        self.report["neural"] = result
 
     def predict(self, rows: Dict[str, List[float]]) -> Dict[str, Dict[str, Any]]:
         out: Dict[str, Dict[str, Any]] = {}
@@ -166,14 +233,18 @@ class _OutcomeModel:
                 value, basis = self.averages[action], "action_average"
             key = "probability" if self.kind == "bool" else "hours"
             out[action] = {key: round(value, 4 if self.kind == "bool" else 2), "basis": basis, "cases": support}
+            if self.model is not None:
+                out[action]["model"] = self.case_model
         return out
 
 
 class WorkflowWorldModel:
     def __init__(self, pack: WorkflowPack, cases: Sequence[Any]):
         """cases: decided cases with outcomes, oldest decision first."""
-        usable = [c for c in cases if c.outcome and c.human_action in pack.final_actions]
+        decided = [c for c in cases if c.human_action in pack.final_actions]
+        usable = [c for c in decided if c.outcome]
         self.features = _Features(pack, [case_state(c) for c in usable])
+        self._familiar = _Familiarity(self.features, [case_state(c) for c in decided[-MAX_REFERENCE_CASES:]])
         self.outcomes: Dict[str, _OutcomeModel] = {}
         for name, kind in [*((o, "bool") for o in BOOL_OUTCOMES), *((o, "number") for o in NUMBER_OUTCOMES)]:
             rows = [c for c in usable if _known(c.outcome.get(name), kind)]
@@ -196,8 +267,58 @@ class WorkflowWorldModel:
             return None
         return {"actions": actions, "used_for_decision": False, "note": NOTE}
 
+    def familiarity(self, facts: Dict[str, str], records: Dict[str, Any]) -> Dict[str, Any]:
+        """Whether past decided cases are a guide to this one. Every case still goes to a person."""
+        return self._familiar.check(facts, records)
+
     def report(self) -> Dict[str, Any]:
-        return {"outcomes": {name: m.report for name, m in self.outcomes.items()}, "note": NOTE}
+        return {
+            "outcomes": {name: m.report for name, m in self.outcomes.items()},
+            "familiarity": self._familiar.summary(), "note": NOTE,
+        }
+
+
+class _Familiarity:
+    """How far a case is from the nearest past decided case, against how far past cases are from each other."""
+
+    NOTE = "Says whether past cases are a guide to this one. Every case goes to a person; this never changes the proposal."
+
+    def __init__(self, features: _Features, states: Sequence[State]):
+        self.features = features
+        self.n = len(states)
+        self.limit: Optional[float] = None
+        self.index: Any = None
+        if self.n < MIN_CASES:
+            return
+        X = np.array([features.state(*s) for s in states], dtype=np.float64)
+        self.index = NearestNeighbors(n_neighbors=2).fit(X)
+        # Each past case's distance to its nearest other past case: what "usual" looks like for this workflow
+        nearest_other = self.index.kneighbors(X, n_neighbors=2)[0][:, 1]
+        self.limit = float(np.quantile(nearest_other, FAMILIAR_SHARE))
+
+    def check(self, facts: Dict[str, str], records: Dict[str, Any]) -> Dict[str, Any]:
+        unknown = sorted(q for q in self.features.questions if str(facts.get(q, "unknown")) not in ("yes", "no"))
+        out: Dict[str, Any] = {"compared_with": self.n, "unknown_facts": unknown, "used_for_decision": False, "note": self.NOTE}
+        reasons = []
+        if self.features.questions and len(unknown) * 2 > len(self.features.questions):
+            reasons.append(f"{len(unknown)} of {len(self.features.questions)} facts are unknown.")
+        if self.index is None:
+            reasons.append(f"Only {self.n} past decided cases; at least {MIN_CASES} are needed to judge.")
+        else:
+            x = np.array([self.features.state(facts, records)], dtype=np.float64)
+            distance = float(self.index.kneighbors(x, n_neighbors=1)[0][0, 0])
+            out.update({"nearest_distance": round(distance, 4), "usual_limit": round(self.limit, 4)})
+            if distance > self.limit + 1e-9:
+                reasons.append(f"Farther from every past case than {FAMILIAR_SHARE:.0%} of past cases are from their nearest one.")
+        out["unfamiliar"] = bool(reasons)
+        out["reasons"] = reasons
+        return out
+
+    def summary(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {"compared_with": self.n, "usual_limit": None if self.limit is None else round(self.limit, 4)}
+        if self.index is None:
+            out["reason"] = f"Needs at least {MIN_CASES} past decided cases; there are {self.n}."
+        return out
 
 
 def _known(value: Any, kind: str) -> bool:

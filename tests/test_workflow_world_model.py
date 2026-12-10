@@ -209,3 +209,92 @@ def test_plan_check_compares_cases_that_followed_the_plan_with_those_that_did_no
     check = client.get("/v1/workflows/loan_hardship/world-model").json()["plan_check"]
     assert check["followed"]["mean_goal_met"] == 1.0 and check["not_followed"]["mean_goal_met"] == 0.0
     assert check["followed"]["cases"] + check["not_followed"]["cases"] == 12 and "Observational" in check["note"]
+
+
+# --- The neural challenger -------------------------------------------------------------------------------------
+
+def _add_facts(store, action, facts, outcome, balance=1200.0, tenant="a"):
+    assessment = {"facts": {k: {"answer": v} for k, v in facts.items()}, "injection_signals": []}
+    case = store.create(
+        tenant_id=tenant, workflow="loan_hardship", text="About my loan.",
+        details={"records": {"balance": balance, "days_overdue": 20, "plans_last_year": 0}},
+        assessment=assessment, proposed_action=action, training_allowed=True,
+    )
+    store.decide(tenant, case.case_id, action, "jo@key:k1", None)
+    store.record_outcome(tenant, case.case_id, outcome)
+
+
+def _either_but_not_both(store, n=240):
+    """A plan resolves when exactly one of two facts holds: no straight line separates that, a network can."""
+    for i in range(n):
+        more_time, hardship = ("yes", "no")[i % 2], ("yes", "no")[(i // 2) % 2]
+        facts = {"wants_more_time": more_time, "hardship_stated": hardship, "disputes_debt": "no"}
+        _add_facts(store, PLAN, facts, {"resolved": (more_time == "yes") != (hardship == "yes")})
+
+
+def test_the_neural_network_replaces_the_case_model_only_when_it_wins_on_held_out_cases(store):
+    _either_but_not_both(store)
+    model = WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship"))
+    report = model.report()["outcomes"]["resolved"]
+    assert report["neural"]["tried"] is True and report["neural"]["used"] is True
+    assert report["neural"]["win_share"] >= 0.99 and report["case_model"] == "neural"
+    one = model.imagine({"wants_more_time": "yes", "hardship_stated": "no", "disputes_debt": "no"}, {})
+    both = model.imagine({"wants_more_time": "yes", "hardship_stated": "yes", "disputes_debt": "no"}, {})
+    assert one["actions"][PLAN]["resolved"]["model"] == "neural" and one["used_for_decision"] is False
+    assert one["actions"][PLAN]["resolved"]["probability"] > 0.8 > 0.2 > both["actions"][PLAN]["resolved"]["probability"]
+
+
+def test_on_noise_the_neural_network_is_tried_and_not_used(store):
+    rng = random.Random(11)
+    for i in range(200):
+        _add(store, "a", PLAN if i % 2 else DECLINE, "yes" if rng.random() < 0.5 else "no", {"resolved": rng.random() < 0.5})
+    report = WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship")).report()["outcomes"]["resolved"]
+    assert report["used"] == "action_average" and report["neural"]["tried"] is True
+    assert report["neural"]["used"] is False and "did not beat" in report["neural"]["reason"]
+
+
+def test_with_too_few_cases_the_neural_network_is_not_tried(store):
+    _history(store)
+    report = WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship")).report()["outcomes"]["resolved"]
+    assert report["neural"]["tried"] is False and "at least" in report["neural"]["reason"]
+    assert report["case_model"] == "linear"
+
+
+# --- Unfamiliar cases ------------------------------------------------------------------------------------------
+
+def test_a_case_like_past_ones_is_familiar_and_an_unseen_one_is_not(store):
+    _history(store)
+    model = WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship"))
+    records = {"balance": 1200.0, "days_overdue": 20, "plans_last_year": 0}
+    usual = model.familiarity(_facts("yes"), records)
+    assert usual["unfamiliar"] is False and usual["reasons"] == [] and usual["used_for_decision"] is False
+    disputed = model.familiarity({**_facts("yes"), "disputes_debt": "yes"}, records)
+    assert disputed["unfamiliar"] is True and disputed["nearest_distance"] > disputed["usual_limit"]
+    huge = model.familiarity(_facts("yes"), {**records, "balance": 900000.0})
+    assert huge["unfamiliar"] is True
+
+
+def test_most_facts_unknown_or_too_few_past_cases_make_a_case_unfamiliar(store):
+    _history(store)
+    model = WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship"))
+    vague = model.familiarity({"wants_more_time": "yes"}, {})
+    assert vague["unfamiliar"] is True and vague["unknown_facts"] == ["disputes_debt", "hardship_stated"]
+    fresh = WorkflowWorldModel(LOAN, []).familiarity(_facts("yes"), {})
+    assert fresh["unfamiliar"] is True and "at least" in fresh["reasons"][0]
+
+
+def test_new_cases_say_whether_they_are_familiar_and_keep_the_rules_proposal(client):
+    def odd_case():
+        return client.post("/v1/workflows/loan_hardship/cases", json={
+            "text": "I lost my job.", "records": {"balance": 900000.0, "days_overdue": 20, "plans_last_year": 0},
+            "facts": _facts("yes"), "training_allowed": True,
+        }).json()
+
+    before = odd_case()
+    assert before["assessment"]["familiarity"]["unfamiliar"] is True  # no past cases yet
+    _history(client.store)
+    assert _new_case(client)["assessment"]["familiarity"]["unfamiliar"] is False
+    after = odd_case()
+    assert after["assessment"]["familiarity"]["unfamiliar"] is True
+    assert after["proposed_action"] == before["proposed_action"]  # the pack's rules decide, not this check
+    assert client.get("/v1/workflows/loan_hardship/world-model").json()["familiarity"]["compared_with"] == 60

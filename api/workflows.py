@@ -211,11 +211,12 @@ def build_workflow_router(
             "autonomy_level": level["level"],
             "pack_version": version,
         })
+        world = world_models.get(store, tenant_id, name, version, pack)
+        answers = {k: f.answer.value for k, f in assessment.facts.items()}
         assessment = assessment.model_copy(update={
             "neural_shadow": shadow_score(tenant_id, name, req.text, assessment, records, pack.final_actions),
-            "predicted_outcomes": world_models.get(store, tenant_id, name, version, pack).imagine(
-                {k: f.answer.value for k, f in assessment.facts.items()}, records,
-            ),
+            "predicted_outcomes": world.imagine(answers, records),
+            "familiarity": world.familiarity(answers, records),
         })
         assessment = assessment.model_copy(update={
             "plan": plan_for_goal(pack.goal, assessment.predicted_outcomes, assessment.action),

@@ -169,11 +169,31 @@ GET    /v1/workflows/{name}/world-model    # per outcome: cases used, held-out e
 - `basis: this_case` means a model of this case and action. It is tried once an outcome is known on 20 cases; the
   most recent 20% (at least 5) are held out, and it is used only if it beats the per-action average in at least 99%
   of 1,000 resamples of those cases. Otherwise `basis: action_average` shows the plain average for that action, and
-  `GET .../world-model` says why. In a test on 100 histories of 60 cases whose outcomes were pure noise, the case model got
-  through 2 times.
+  `GET .../world-model` says why.
+- Once an outcome is known on 100 cases, a small neural network (one layer of 32 units) challenges whatever is used, on
+  the same held-out cases and by the same 99% rule, and replaces it only if it wins (`"model": "neural"` on each
+  prediction, `neural` in `GET .../world-model`). It can learn patterns a straight line cannot, such as "resolves when
+  exactly one of two facts holds".
+- `python scripts/measure_world_model_noise.py` measures both on made-up loan histories. In its last run, on 100
+  histories of 60 cases whose outcomes were pure noise, the linear model got through once; on 100 histories of 200 noise
+  cases, neither model got through; on 100 histories of 200 cases with the either-but-not-both pattern, the network was
+  used every time. Made-up histories, not real ones.
 - An action with fewer than 5 recorded outcomes gets no prediction, and `request_info` gets one only once it has 5.
 - **These are associations, not causes.** People chose each action for a reason, so an action rarely chosen for cases
   like this one has little evidence behind it. **It never changes the proposed action.**
+
+Every new case also carries `assessment.familiarity`, which says whether past cases are a guide to it at all:
+
+```json
+"familiarity": {"unfamiliar": true, "reasons": ["Farther from every past case than 99% of past cases are from their nearest one."],
+                "nearest_distance": 3.1, "usual_limit": 0.42, "compared_with": 60, "unknown_facts": [], "used_for_decision": false}
+```
+
+It compares the case's facts and records with the most recent 5,000 decided cases (yes, no and unknown facts, and
+records scaled as the world model scales them). A case is `unfamiliar` when it is farther from all of them than 99% of
+past cases are from their own nearest one, when more than half of its facts are unknown, or when there are fewer than
+20 decided cases. It does not read the message's wording. Every case goes to a person anyway; this tells them when the
+predictions, precedents and plan have little behind them. **It never changes the proposed action.**
 
 ## 8. A goal for your workflow, and a plan for each case
 

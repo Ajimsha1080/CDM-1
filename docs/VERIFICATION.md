@@ -5,8 +5,8 @@
 > the decision core is rules, and each workflow's own network runs in shadow only.
 
 ## Environment Details
-- **Date / Timestamp**: 2026-12-10 14:30:53 +0530
-- **Git Commit**: `1ff5864`
+- **Date / Timestamp**: 2026-12-10 14:53:42 +0530
+- **Git Commit**: `3aba0da`
 - **Branch**: `feat/general-only`
 - **OS Platform**: Windows-11-10.0.26300-SP0
 - **Python Version**: Python 3.14.0
@@ -24,8 +24,8 @@ python scripts/check_no_skips.py test-results.xml
 
 ### Verbatim Output (summary lines)
 ```text
-723 passed, 6 deselected, 6 warnings in 243.41s (0:04:03)
-[+] TEST GATE PASSED: 0 skipped, 0 failed, 0 errors out of 723 executed tests in test-results.xml.
+728 passed, 6 deselected, 6 warnings in 186.48s (0:03:06)
+[+] TEST GATE PASSED: 0 skipped, 0 failed, 0 errors out of 728 executed tests in test-results.xml.
 ```
 
 ---
@@ -41,18 +41,18 @@ CDM_ENV=development CDM_HMAC_SECRET=<throwaway local secret> python scripts/smok
 ```text
 C:\Users\91730\AppData\Local\Programs\Python\Python314\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
   from starlette.testclient import TestClient as TestClient  # noqa
-2026-12-10 14:30:40,805 [INFO] [cdm.api] Starting the CDM decision core (rules; production_mode=False)...
-2026-12-10 14:30:51,801 [WARNING] [cdm.llm] GROQ_API_KEY is not set: using the deterministic MOCK LLM. Agent actions are scripted, not model-generated. Set CDM_REQUIRE_REAL_LLM=1 to refuse to start instead.
-2026-12-10 14:30:51,830 [INFO] [cdm.api] CDM decision core and cognitive engine started.
-2026-12-10 14:30:51,836 [INFO] [httpx] HTTP Request: GET http://testserver/v1/ready "HTTP/1.1 200 OK"
-2026-12-10 14:30:51,880 [INFO] [httpx] HTTP Request: POST http://testserver/v1/decisions "HTTP/1.1 200 OK"
-2026-12-10 14:30:52,028 [ERROR] [cdm.execution.tools] Error executing tool 'read_file': File not found: status.txt
-2026-12-10 14:30:52,028 [INFO] [cdm.agent.loop] Run run_1d9d570bdb75447dad6f9717140c2cb5: Step 1 action 'read_file' failed. Triggering replanning...
-2026-12-10 14:30:52,190 [ERROR] [cdm.execution.tools] Error executing tool 'read_file': File not found: status.txt
-2026-12-10 14:30:52,190 [INFO] [cdm.agent.loop] Run run_1d9d570bdb75447dad6f9717140c2cb5: Step 2 action 'read_file' failed. Triggering replanning...
-2026-12-10 14:30:52,347 [WARNING] [cdm.agent.loop] Run run_1d9d570bdb75447dad6f9717140c2cb5: Step 3 loop detected for action 'read_file'. Halting repeated action.
-2026-12-10 14:30:52,375 [WARNING] [cdm.agent.loop] Run run_1d9d570bdb75447dad6f9717140c2cb5: Metacognitive recurring failure threshold exceeded (3 failures).
-2026-12-10 14:30:52,409 [INFO] [httpx] HTTP Request: POST http://testserver/v1/agent/runs "HTTP/1.1 200 OK"
+2026-12-10 14:53:39,919 [INFO] [cdm.api] Starting the CDM decision core (rules; production_mode=False)...
+2026-12-10 14:53:40,814 [WARNING] [cdm.llm] GROQ_API_KEY is not set: using the deterministic MOCK LLM. Agent actions are scripted, not model-generated. Set CDM_REQUIRE_REAL_LLM=1 to refuse to start instead.
+2026-12-10 14:53:40,828 [INFO] [cdm.api] CDM decision core and cognitive engine started.
+2026-12-10 14:53:40,834 [INFO] [httpx] HTTP Request: GET http://testserver/v1/ready "HTTP/1.1 200 OK"
+2026-12-10 14:53:40,861 [INFO] [httpx] HTTP Request: POST http://testserver/v1/decisions "HTTP/1.1 200 OK"
+2026-12-10 14:53:40,939 [ERROR] [cdm.execution.tools] Error executing tool 'read_file': File not found: status.txt
+2026-12-10 14:53:40,939 [INFO] [cdm.agent.loop] Run run_a64c2441e3fc4a5a8e11710cec3828fc: Step 1 action 'read_file' failed. Triggering replanning...
+2026-12-10 14:53:41,022 [ERROR] [cdm.execution.tools] Error executing tool 'read_file': File not found: status.txt
+2026-12-10 14:53:41,023 [INFO] [cdm.agent.loop] Run run_a64c2441e3fc4a5a8e11710cec3828fc: Step 2 action 'read_file' failed. Triggering replanning...
+2026-12-10 14:53:41,110 [WARNING] [cdm.agent.loop] Run run_a64c2441e3fc4a5a8e11710cec3828fc: Step 3 loop detected for action 'read_file'. Halting repeated action.
+2026-12-10 14:53:41,128 [WARNING] [cdm.agent.loop] Run run_a64c2441e3fc4a5a8e11710cec3828fc: Metacognitive recurring failure threshold exceeded (3 failures).
+2026-12-10 14:53:41,151 [INFO] [httpx] HTTP Request: POST http://testserver/v1/agent/runs "HTTP/1.1 200 OK"
 ======================================================================
 CDM-1 END-TO-END VERIFICATION SMOKE TEST
 ======================================================================
@@ -61,15 +61,15 @@ CDM-1 END-TO-END VERIFICATION SMOKE TEST
     [+] /v1/ready status: ready (mode=None)
 
 [Step 2] Generating Tenant API Key via PersistentApiKeyManager...
-    [+] Generated API Key: cdm_develope... (hash=30c345d8141ead40...)
+    [+] Generated API Key: cdm_develope... (hash=1bca849178c9b748...)
 
 [Step 3] Submitting operational decision request to POST /v1/decisions...
-    [+] Decision ID: dec_7772a3dcb12b4c0ba0f729d1c28e49d1
+    [+] Decision ID: dec_b5dc73c74baf40bf818f4d378bb7113e
     [+] Decision:    YES (conf=0.7)
     [+] Score:       None | Risk: 0.3
 
 [Step 4] Submitting multi-turn agent task to POST /v1/agent/runs...
-    [+] Agent Run ID:     run_1d9d570bdb75447dad6f9717140c2cb5
+    [+] Agent Run ID:     run_a64c2441e3fc4a5a8e11710cec3828fc
     [+] Final Status:     waiting_for_approval
     [+] Steps Executed:   4
     [+] Accumulated Cost: $0.0006
@@ -84,21 +84,21 @@ CDM-1 END-TO-END VERIFICATION SMOKE TEST
 
 [Step 6] Full Provenance Chain:
     --- Step 1 Provenance ---
-        Execution ID:   run_1d9d570bdb75447dad6f9717140c2cb5_step_1_seq_1
+        Execution ID:   run_a64c2441e3fc4a5a8e11710cec3828fc_step_1_seq_1
         Tenant ID:      tenant_smoke_test
         Key ID:         cdm-prov-v1
         Model:          CDM-1-Control-Loop (v1.0.0)
-        Payload Hash:   894b94a81b3b4a4aa16125fb24c5f199879507f3bc296190642f9e9e31d52b2f
-        HMAC Signature: ae0f8cde09d9e42d8bc5bcb74e1d34877348decf17f0afbfc6f42106d990ccb1
-        Timestamp:      1796893252.108994
+        Payload Hash:   d3797465cc92ba39604fbecd080a6bd8bc19f5cfe5b8bde6c818b25db1697287
+        HMAC Signature: 9b4c62528ea4d6696ce1aec47dba5191b80b2f82165c1c1d47a9289df2fc62cb
+        Timestamp:      1796894620.9800465
     --- Step 2 Provenance ---
-        Execution ID:   run_1d9d570bdb75447dad6f9717140c2cb5_step_2_seq_2
+        Execution ID:   run_a64c2441e3fc4a5a8e11710cec3828fc_step_2_seq_2
         Tenant ID:      tenant_smoke_test
         Key ID:         cdm-prov-v1
         Model:          CDM-1-Control-Loop (v1.0.0)
-        Payload Hash:   71f006a09ca015a8c3313a0c52c84a6ddabba5089735ee60ab996f8ddcb8af65
-        HMAC Signature: f51e26c3c035a855c0e2118775d893c9b5861c918fd0a4ce03d4ef2a09e81737
-        Timestamp:      1796893252.2761612
+        Payload Hash:   5bf12aeb580ae619cb748025148c437605b437d78799bdf33c5f364ff5ade0a0
+        HMAC Signature: f6b2c8d18cd5c9e09e7d286d28a44b1e2f741b6b6c0ad492093e93c8f7bc653f
+        Timestamp:      1796894621.067364
 
 ======================================================================
 RESULT: PASS — All end-to-end smoke tests and HMAC verifications succeeded.

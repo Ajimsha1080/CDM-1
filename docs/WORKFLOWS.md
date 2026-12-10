@@ -11,6 +11,11 @@ record outcomes.
 
 Any OpenAI-compatible API works: OpenAI, Groq, Together, Azure OpenAI, or vLLM/Ollama inside your own network.
 
+**Know where your messages go before you send real cases.** `GET /v1/tenant/llm` says it in plain words
+(`messages_go_to`) and whether that is an outside service (`outside_service`); the playground shows it on the
+Workflows page. Without an LLM of your own, messages go to the server's LLM, which by default is Groq, an outside
+service. For data that must stay with a provider you chose, add your own LLM (below), or run one inside your network.
+
 ```bash
 curl -X PUT $CDM/v1/tenant/llm -H "Authorization: Bearer $APPROVER_KEY" -H "Content-Type: application/json" \
   -d '{"api_base": "https://api.openai.com/v1", "model_name": "gpt-4.1-mini", "api_key": "sk-..."}'
@@ -144,8 +149,10 @@ CDM has no other neural network: the earlier customer-support network was remove
 Every new case carries `assessment.predicted_outcomes`: for each action the workflow allows, what tended to follow on
 similar cases, learned from the outcomes you recorded (`resolved`, `reopened`, `success`, `hours_to_resolve`). It
 reads the case's facts (yes / no / unknown) and its number and yes/no records, plus the action, so the same facts can
-lead to different predictions under different actions. There is nothing to train by hand: it relearns whenever an
-outcome is recorded or the pack changes.
+lead to different predictions under different actions. With a text encoder on, it also reads the message: its meaning,
+reduced to 32 numbers learned from the workflow's past messages (`reads_text` names the encoder). There is nothing to
+train by hand: it relearns whenever an outcome is recorded or the pack changes. From 500 decided cases, it relearns
+in the background: the previous model answers until the new one is ready, and `rebuilding` is true meanwhile.
 
 ```
 GET    /v1/workflows/{name}/world-model    # per outcome: cases used, held-out errors, and which basis is shown
@@ -177,7 +184,10 @@ GET    /v1/workflows/{name}/world-model    # per outcome: cases used, held-out e
 - `python scripts/measure_world_model_noise.py` measures both on made-up loan histories. In its last run, on 100
   histories of 60 cases whose outcomes were pure noise, the linear model got through once; on 100 histories of 200 noise
   cases, neither model got through; on 100 histories of 200 cases with the either-but-not-both pattern, the network was
-  used every time. Made-up histories, not real ones.
+  used every time. With `--encoder sentence-transformers/all-MiniLM-L6-v2`, on histories carrying the AI-made loan
+  messages: noise got through 0 times in 100 histories of 60 cases and 0 in 100 of 200; when only the message said
+  whether a plan would resolve (every fact unknown), a case model found it in all 100 histories of 200 cases (the
+  linear model in 53, the network in 47). Made-up histories, and messages from small phrase lists, not real ones.
 - An action with fewer than 5 recorded outcomes gets no prediction, and `request_info` gets one only once it has 5.
 - **These are associations, not causes.** People chose each action for a reason, so an action rarely chosen for cases
   like this one has little evidence behind it. **It never changes the proposed action.**
@@ -192,7 +202,8 @@ Every new case also carries `assessment.familiarity`, which says whether past ca
 It compares the case's facts and records with the most recent 5,000 decided cases (yes, no and unknown facts, and
 records scaled as the world model scales them). A case is `unfamiliar` when it is farther from all of them than 99% of
 past cases are from their own nearest one, when more than half of its facts are unknown, or when there are fewer than
-20 decided cases. It does not read the message's wording. Every case goes to a person anyway; this tells them when the
+20 decided cases. With a text encoder on, it also compares the message's meaning, so an unusual message is marked too;
+without one it reads facts and records only. Every case goes to a person anyway; this tells them when the
 predictions, precedents and plan have little behind them. **It never changes the proposed action.**
 
 ## 8. A goal for your workflow, and a plan for each case

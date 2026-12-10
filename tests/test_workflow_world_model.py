@@ -298,3 +298,138 @@ def test_new_cases_say_whether_they_are_familiar_and_keep_the_rules_proposal(cli
     assert after["assessment"]["familiarity"]["unfamiliar"] is True
     assert after["proposed_action"] == before["proposed_action"]  # the pack's rules decide, not this check
     assert client.get("/v1/workflows/loan_hardship/world-model").json()["familiarity"]["compared_with"] == 60
+
+
+# --- Reading the message, with a text encoder on ---------------------------------------------------------------
+
+def _meaning(text):
+    """A stand-in encoder: one direction says whether the message is about a lost job, the rest is small wording noise."""
+    rng = random.Random(text)
+    return [1.0 if "lost my job" in text else 0.0] + [rng.uniform(-0.05, 0.05) for _ in range(5)]
+
+
+def _wording_history(store, n=80):
+    """Same facts on every case: whether a plan resolves depends only on what the message says."""
+    for i in range(n):
+        lost_job = i % 2 == 0
+        text = f"Case {i}: " + ("I lost my job last month." if lost_job else "I would rather pay later.")
+        case = store.create(
+            tenant_id="a", workflow="loan_hardship", text=text,
+            details={"records": {"balance": 1200.0, "days_overdue": 20, "plans_last_year": 0}},
+            assessment={"facts": {k: {"answer": v} for k, v in _facts("yes").items()}, "injection_signals": []},
+            proposed_action=PLAN, training_allowed=True,
+        )
+        store.decide("a", case.case_id, PLAN, "jo@key:k1", None)
+        store.record_outcome("a", case.case_id, {"resolved": lost_job})
+
+
+def test_with_a_text_encoder_it_learns_from_what_the_message_says(store):
+    _wording_history(store)
+    cases = store.trainable("a", workflow="loan_hardship")
+    blind = WorkflowWorldModel(LOAN, cases)
+    assert blind.report()["outcomes"]["resolved"]["used"] == "action_average" and blind.report()["reads_text"] is None
+    reading = WorkflowWorldModel(LOAN, cases, embed=_meaning, encoder="text-encoder:stand-in")
+    assert reading.report()["outcomes"]["resolved"]["used"] == "this_case"
+    records = {"balance": 1200.0, "days_overdue": 20, "plans_last_year": 0}
+    lost = reading.imagine(_facts("yes"), records, "Please help, I lost my job.")
+    later = reading.imagine(_facts("yes"), records, "I would rather pay later, thanks.")
+    assert lost["reads_text"] == "text-encoder:stand-in"
+    assert lost["actions"][PLAN]["resolved"]["probability"] > 0.8 > 0.2 > later["actions"][PLAN]["resolved"]["probability"]
+
+
+def test_with_a_text_encoder_an_unusual_message_is_unfamiliar(store):
+    _wording_history(store)
+    cases = store.trainable("a", workflow="loan_hardship")
+    records = {"balance": 1200.0, "days_overdue": 20, "plans_last_year": 0}
+
+    def odd(text):
+        return [0.5] + [5.0] * 5 if "volcano" in text else _meaning(text)
+
+    reading = WorkflowWorldModel(LOAN, cases, embed=odd, encoder="text-encoder:stand-in")
+    assert reading.familiarity(_facts("yes"), records, "Case 999: I lost my job last month.")["unfamiliar"] is False
+    strange = reading.familiarity(_facts("yes"), records, "A volcano ate my paperwork.")
+    assert strange["unfamiliar"] is True and strange["reads_text"] == "text-encoder:stand-in"
+    blind = WorkflowWorldModel(LOAN, cases).familiarity(_facts("yes"), records, "A volcano ate my paperwork.")
+    assert blind["unfamiliar"] is False and blind["reads_text"] is None  # facts and records alone look usual
+
+
+def test_too_few_messages_to_learn_from_means_it_does_not_read_them(store):
+    for i in range(10):
+        _add(store, "a", PLAN, "yes", {"resolved": i < 5})
+    model = WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship"), embed=_meaning, encoder="x")
+    assert model.report()["reads_text"] is None
+
+
+def test_new_cases_read_the_message_when_the_server_has_a_text_encoder(tmp_path):
+    who = {"tenant_id": "a", "role": "approver", "key_id": "k1"}
+    store = HumanDecisionStore(str(tmp_path / "h.db"))
+    app = FastAPI()
+    app.include_router(build_workflow_router(
+        lambda: who, store, PackStore(str(tmp_path / "h.db")), lambda t: None,
+        get_embedder=lambda: _meaning, get_embedder_name=lambda: "text-encoder:stand-in",
+    ))
+    c = TestClient(app)
+    c.put("/v1/workflows/loan_hardship", json=json.loads(LOAN.model_dump_json(by_alias=True, exclude_none=True)))
+    _wording_history(store)
+    case = c.post("/v1/workflows/loan_hardship/cases", json={
+        "text": "I lost my job.", "records": {"balance": 1200.0, "days_overdue": 20, "plans_last_year": 0},
+        "facts": _facts("yes"), "training_allowed": True,
+    }).json()
+    assert case["assessment"]["predicted_outcomes"]["reads_text"] == "text-encoder:stand-in"
+    assert case["assessment"]["familiarity"]["reads_text"] == "text-encoder:stand-in"
+    assert c.get("/v1/workflows/loan_hardship/world-model").json()["reads_text"] == "text-encoder:stand-in"
+
+
+# --- Relearning in the background ------------------------------------------------------------------------------
+
+class _SlowStore:
+    """The real store, whose case list waits when asked to: a rebuild that is still running."""
+
+    def __init__(self, store):
+        self.store, self.hold = store, None
+
+    def outcome_fingerprint(self, *a, **k):
+        return self.store.outcome_fingerprint(*a, **k)
+
+    def trainable(self, *a, **k):
+        if self.hold is not None:
+            assert self.hold.wait(10)
+        return self.store.trainable(*a, **k)
+
+
+def test_a_large_workflow_relearns_in_the_background_while_the_last_model_answers(store, monkeypatch):
+    import threading
+
+    import cdm.world_model.workflow_model as wm
+
+    monkeypatch.setattr(wm, "BACKGROUND_FROM", 50)
+    _history(store)
+    slow, cache = _SlowStore(store), wm.WorldModelCache()
+    first = cache.get(slow, "a", "loan_hardship", 1, LOAN)
+    assert cache.rebuilding("a", "loan_hardship") is False
+    _add(store, "a", PLAN, "yes", {"resolved": True})
+    slow.hold = threading.Event()
+    assert cache.get(slow, "a", "loan_hardship", 1, LOAN) is first  # answers at once with the model it has
+    assert cache.rebuilding("a", "loan_hardship") is True
+    slow.hold.set()
+    cache.wait(10)
+    assert cache.rebuilding("a", "loan_hardship") is False
+    slow.hold = None
+    again = cache.get(slow, "a", "loan_hardship", 1, LOAN)
+    assert again is not first and again.decided_cases == first.decided_cases + 1
+
+
+def test_a_small_workflow_or_a_changed_pack_relearns_at_once(store, monkeypatch):
+    import cdm.world_model.workflow_model as wm
+
+    _history(store)  # 60 cases: below BACKGROUND_FROM
+    cache = wm.WorldModelCache()
+    first = cache.get(store, "a", "loan_hardship", 1, LOAN)
+    _add(store, "a", PLAN, "yes", {"resolved": True})
+    assert cache.get(store, "a", "loan_hardship", 1, LOAN).decided_cases == first.decided_cases + 1
+    monkeypatch.setattr(wm, "BACKGROUND_FROM", 50)
+    latest = cache.get(store, "a", "loan_hardship", 1, LOAN)
+    _add(store, "a", PLAN, "yes", {"resolved": True})
+    changed = cache.get(store, "a", "loan_hardship", 2, LOAN)  # a new pack version: never answered by the old model
+    assert changed is not latest and changed.decided_cases == latest.decided_cases + 1
+    assert cache.rebuilding("a", "loan_hardship") is False

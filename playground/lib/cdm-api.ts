@@ -296,6 +296,15 @@ export interface RefundCase {
     precedents: Array<{ text: string; human_action: string; similarity: number }>;
     expected_outcomes?: Record<string, Record<string, number>>;
     autonomy_level?: number | null;
+    // Advice only: none of these ever changes the proposal
+    predicted_outcomes?: {
+      actions: Record<string, Record<string, { probability?: number; hours?: number; basis: string; cases: number; model?: string }>>;
+      reads_text?: string | null;
+      rebuilding?: boolean;
+    } | null;
+    plan?: { best_for_goal: string; agrees_with_proposal: boolean; goal: { description?: string } } | null;
+    familiarity?: { unfamiliar: boolean; reasons: string[]; compared_with: number; reads_text?: string | null } | null;
+    neural_shadow?: { scores?: Record<string, number>; top_action?: string; agrees_with_rules?: boolean; unavailable?: string } | null;
   };
   proposed_action: string;
   status: "pending" | "decided";
@@ -325,6 +334,8 @@ export interface TenantLLMStatus {
   configured: boolean;
   can_store_keys: boolean;
   settings?: { api_base: string; model_name: string; key_hint: string; updated_at: number; updated_by: string } | null;
+  messages_go_to?: string | null;
+  outside_service?: boolean | null;
 }
 
 export interface WorkflowSummary {

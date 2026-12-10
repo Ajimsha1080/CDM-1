@@ -14,15 +14,21 @@ It is honest about what it knows:
   if it beats it in at least 99% of resamples too; the report says which model is used and why.
 - For each new case it also says whether past cases are a guide to it at all: a case far from every past decided case,
   or with most facts unknown, is marked unfamiliar.
+- With a text encoder on, both also read the message: its meaning, reduced to a few numbers learned from this
+  workflow's past messages. Without one they read facts and records only.
+- Workflows with many cases rebuild in the background: until the new model is ready, the previous one answers and
+  says that it is being relearned.
 - These are patterns in past outcomes, not proof that an action causes them: people chose each action for a reason.
 - It never changes the proposed action.
 """
 
+import logging
 import threading
 import warnings
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+from sklearn.decomposition import PCA
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.neighbors import NearestNeighbors
@@ -42,9 +48,14 @@ MIN_NEURAL_CASES = 100  # cases with this outcome known, before the neural netwo
 NEURAL_HIDDEN = (32,)
 FAMILIAR_SHARE = 0.99  # a new case is unfamiliar when it is farther from past cases than this share of past cases are
 MAX_REFERENCE_CASES = 5000  # the most recent decided cases a new case is compared with
+TEXT_DIMS = 32  # with a text encoder on: how many numbers a message's meaning is reduced to
+BACKGROUND_FROM = 500  # from this many decided cases, a workflow's model is rebuilt in the background
+MAX_CACHED_VECTORS = 200_000  # message vectors kept, so a message is encoded once
 NOTE = "Patterns in this workflow's past outcomes, not proof that an action causes them. Never changes the proposal."
 
 State = Tuple[Dict[str, str], Dict[str, Any]]  # (facts: question -> yes/no/unknown, records: name -> value)
+Embed = Callable[[str], Sequence[float]]
+log = logging.getLogger(__name__)
 
 
 def case_state(case: Any) -> State:
@@ -55,10 +66,42 @@ def case_state(case: Any) -> State:
     return dict(facts), dict(case.details.get("records") or {})
 
 
-class _Features:
-    """Turns (facts, records, action) into numbers, fixed by the pack and scaled on the training cases."""
+class _TextMeaning:
+    """A message's meaning in a few numbers: the main directions in which this workflow's past messages differ.
 
-    def __init__(self, pack: WorkflowPack, states: Sequence[State]):
+    Fitted on past messages only (never on their outcomes), each direction scaled to unit spread.
+    """
+
+    def __init__(self, embed: Embed, texts: Sequence[str]):
+        self.embed = embed
+        unique = list(dict.fromkeys(texts))
+        vectors = np.array([list(embed(t)) for t in unique], dtype=np.float64)
+        pca = PCA(n_components=min(TEXT_DIMS, len(texts) - 1, vectors.shape[1]), random_state=0).fit(vectors)
+        keep = int(np.sum(pca.explained_variance_ > 1e-9))  # directions in which the messages differ at all
+        self.mean, self.axes = pca.mean_, pca.components_[:keep]
+        self.spread = np.sqrt(pca.explained_variance_[:keep])
+        self.dims = keep
+        # The past messages, encoded once here, are not encoded again when the models learn from them
+        self._known = dict(zip(unique, self._project(vectors)))
+        self._last: Tuple[Optional[str], List[float]] = (None, [])
+
+    def _project(self, vectors: np.ndarray) -> List[List[float]]:
+        return (((vectors - self.mean) @ self.axes.T) / self.spread).tolist()
+
+    def __call__(self, text: str) -> List[float]:
+        known = self._known.get(text)
+        if known is not None:
+            return known
+        if self._last[0] != text:
+            self._last = (text, self._project(np.array([list(self.embed(text))], dtype=np.float64))[0])
+        return self._last[1]
+
+
+class _Features:
+    """Turns (facts, records, message, action) into numbers, fixed by the pack and scaled on the training cases."""
+
+    def __init__(self, pack: WorkflowPack, states: Sequence[State], meaning: Optional[_TextMeaning] = None):
+        self.meaning = meaning
         self.questions = sorted(pack.questions)
         self.numbers = sorted(n for n, spec in pack.records.items() if spec.type in ("number", "integer"))
         self.flags = sorted(n for n, spec in pack.records.items() if spec.type == "boolean")
@@ -70,7 +113,7 @@ class _Features:
             std = float(np.std(seen)) if len(seen) > 1 else 0.0
             self.scale[name] = (mean, std if std > 1e-9 else 1.0)
 
-    def state(self, facts: Dict[str, str], records: Dict[str, Any]) -> List[float]:
+    def state(self, facts: Dict[str, str], records: Dict[str, Any], text: Optional[str] = None) -> List[float]:
         vec = [{"yes": 1.0, "no": -1.0}.get(str(facts.get(q, "unknown")), 0.0) for q in self.questions]
         for name in self.numbers:
             value = records.get(name)
@@ -79,10 +122,12 @@ class _Features:
         for name in self.flags:
             value = records.get(name)
             vec += [1.0 if value is True else 0.0, 0.0 if isinstance(value, bool) else 1.0]
+        if self.meaning is not None:
+            vec += self.meaning(text) if text else [0.0] * self.meaning.dims
         return vec
 
-    def row(self, facts: Dict[str, str], records: Dict[str, Any], action: str) -> List[float]:
-        s = self.state(facts, records)
+    def row(self, facts: Dict[str, str], records: Dict[str, Any], action: str, text: Optional[str] = None) -> List[float]:
+        s = self.state(facts, records, text)
         one_hot = [1.0 if a == action else 0.0 for a in self.actions]
         # State times action: so the same facts can lead to different outcomes under different actions
         return s + one_hot + [x * h for h in one_hot for x in s]
@@ -239,42 +284,47 @@ class _OutcomeModel:
 
 
 class WorkflowWorldModel:
-    def __init__(self, pack: WorkflowPack, cases: Sequence[Any]):
-        """cases: decided cases with outcomes, oldest decision first."""
+    def __init__(self, pack: WorkflowPack, cases: Sequence[Any], embed: Optional[Embed] = None, encoder: Optional[str] = None):
+        """cases: decided cases, oldest decision first. embed: a text encoder's embedding, to read the messages too."""
         decided = [c for c in cases if c.human_action in pack.final_actions]
+        self.decided_cases = len(decided)
         usable = [c for c in decided if c.outcome]
-        self.features = _Features(pack, [case_state(c) for c in usable])
-        self._familiar = _Familiarity(self.features, [case_state(c) for c in decided[-MAX_REFERENCE_CASES:]])
+        reference = decided[-MAX_REFERENCE_CASES:]
+        texts = [c.text for c in reference if c.text]
+        meaning = _TextMeaning(embed, texts) if embed is not None and len(texts) >= MIN_CASES else None
+        self.reads_text = (encoder or "text encoder") if meaning is not None and meaning.dims else None
+        self.features = _Features(pack, [case_state(c) for c in usable], meaning if self.reads_text else None)
+        self._familiar = _Familiarity(self.features, [(*case_state(c), c.text) for c in reference])
         self.outcomes: Dict[str, _OutcomeModel] = {}
         for name, kind in [*((o, "bool") for o in BOOL_OUTCOMES), *((o, "number") for o in NUMBER_OUTCOMES)]:
             rows = [c for c in usable if _known(c.outcome.get(name), kind)]
             if not rows:
                 continue
-            X = np.array([self.features.row(*case_state(c), c.human_action) for c in rows], dtype=np.float64)
+            X = np.array([self.features.row(*case_state(c), c.human_action, c.text) for c in rows], dtype=np.float64)
             y = np.array([float(c.outcome[name]) for c in rows], dtype=np.float64)
             model = _OutcomeModel(name, kind)
             model.train(X, np.array([c.human_action for c in rows], dtype=object), y)
             self.outcomes[name] = model
 
-    def imagine(self, facts: Dict[str, str], records: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def imagine(self, facts: Dict[str, str], records: Dict[str, Any], text: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """For each action, what tends to follow for a case like this. None when nothing is known yet."""
-        rows = {a: self.features.row(facts, records, a) for a in self.features.actions}
+        rows = {a: self.features.row(facts, records, a, text) for a in self.features.actions}
         actions: Dict[str, Dict[str, Any]] = {}
         for name, model in self.outcomes.items():
             for action, prediction in model.predict(rows).items():
                 actions.setdefault(action, {})[name] = prediction
         if not actions:
             return None
-        return {"actions": actions, "used_for_decision": False, "note": NOTE}
+        return {"actions": actions, "reads_text": self.reads_text, "used_for_decision": False, "note": NOTE}
 
-    def familiarity(self, facts: Dict[str, str], records: Dict[str, Any]) -> Dict[str, Any]:
+    def familiarity(self, facts: Dict[str, str], records: Dict[str, Any], text: Optional[str] = None) -> Dict[str, Any]:
         """Whether past decided cases are a guide to this one. Every case still goes to a person."""
-        return self._familiar.check(facts, records)
+        return {**self._familiar.check(facts, records, text), "reads_text": self.reads_text}
 
     def report(self) -> Dict[str, Any]:
         return {
             "outcomes": {name: m.report for name, m in self.outcomes.items()},
-            "familiarity": self._familiar.summary(), "note": NOTE,
+            "familiarity": self._familiar.summary(), "reads_text": self.reads_text, "note": NOTE,
         }
 
 
@@ -283,7 +333,7 @@ class _Familiarity:
 
     NOTE = "Says whether past cases are a guide to this one. Every case goes to a person; this never changes the proposal."
 
-    def __init__(self, features: _Features, states: Sequence[State]):
+    def __init__(self, features: _Features, states: Sequence[Tuple[Dict[str, str], Dict[str, Any], Optional[str]]]):
         self.features = features
         self.n = len(states)
         self.limit: Optional[float] = None
@@ -296,7 +346,7 @@ class _Familiarity:
         nearest_other = self.index.kneighbors(X, n_neighbors=2)[0][:, 1]
         self.limit = float(np.quantile(nearest_other, FAMILIAR_SHARE))
 
-    def check(self, facts: Dict[str, str], records: Dict[str, Any]) -> Dict[str, Any]:
+    def check(self, facts: Dict[str, str], records: Dict[str, Any], text: Optional[str] = None) -> Dict[str, Any]:
         unknown = sorted(q for q in self.features.questions if str(facts.get(q, "unknown")) not in ("yes", "no"))
         out: Dict[str, Any] = {"compared_with": self.n, "unknown_facts": unknown, "used_for_decision": False, "note": self.NOTE}
         reasons = []
@@ -305,7 +355,7 @@ class _Familiarity:
         if self.index is None:
             reasons.append(f"Only {self.n} past decided cases; at least {MIN_CASES} are needed to judge.")
         else:
-            x = np.array([self.features.state(facts, records)], dtype=np.float64)
+            x = np.array([self.features.state(facts, records, text)], dtype=np.float64)
             distance = float(self.index.kneighbors(x, n_neighbors=1)[0][0, 0])
             out.update({"nearest_distance": round(distance, 4), "usual_limit": round(self.limit, 4)})
             if distance > self.limit + 1e-9:
@@ -373,23 +423,80 @@ def plan_check(goal: Any, cases: Sequence[Any], min_group: int = MIN_ACTION_CASE
 
 
 class WorldModelCache:
-    """Rebuilds a workflow's model only when its recorded outcomes or its pack version change."""
+    """Rebuilds a workflow's model only when its recorded outcomes, its pack version or the text encoder change.
+
+    With BACKGROUND_FROM or more decided cases, a rebuild after new outcomes runs in the background: the previous model
+    answers meanwhile and `rebuilding` says so. A first build, or one after the pack or encoder changed, runs at once.
+    """
 
     def __init__(self, max_entries: int = 256):
         self._lock = threading.Lock()
         self._entries: Dict[Tuple[str, str], Tuple[Any, WorkflowWorldModel]] = {}
+        self._building: Dict[Tuple[str, str], threading.Thread] = {}
+        self._vectors: Dict[Tuple[str, str], Tuple[float, ...]] = {}
         self._max = max_entries
 
-    def get(self, store: Any, tenant_id: str, workflow: str, pack_version: int, pack: WorkflowPack) -> WorkflowWorldModel:
-        key = (tenant_id, workflow)
-        stamp = (pack_version, store.outcome_fingerprint(tenant_id, workflow))
-        with self._lock:
-            hit = self._entries.get(key)
-            if hit is not None and hit[0] == stamp:
-                return hit[1]
-        model = WorkflowWorldModel(pack, store.trainable(tenant_id, workflow=workflow))
+    def _cached_embed(self, embed: Optional[Embed], encoder: Optional[str]) -> Optional[Embed]:
+        if embed is None:
+            return None
+        name = encoder or "text encoder"
+
+        def cached(text: str) -> Tuple[float, ...]:
+            key = (name, text)
+            hit = self._vectors.get(key)
+            if hit is None:
+                hit = tuple(float(x) for x in embed(text))
+                if len(self._vectors) >= MAX_CACHED_VECTORS:
+                    self._vectors.clear()
+                self._vectors[key] = hit
+            return hit
+
+        return cached
+
+    def _build(self, key, stamp, store, tenant_id, workflow, pack, embed, encoder) -> WorkflowWorldModel:
+        model = WorkflowWorldModel(pack, store.trainable(tenant_id, workflow=workflow), self._cached_embed(embed, encoder), encoder)
         with self._lock:
             if len(self._entries) >= self._max and key not in self._entries:
                 self._entries.pop(next(iter(self._entries)))
             self._entries[key] = (stamp, model)
         return model
+
+    def _build_in_background(self, *args) -> None:
+        key = args[0]
+        try:
+            self._build(*args)
+        except Exception:  # the previous model keeps answering; the next request tries again
+            log.exception("World model rebuild failed for %s", key)
+        finally:
+            with self._lock:
+                self._building.pop(key, None)
+
+    def get(self, store: Any, tenant_id: str, workflow: str, pack_version: int, pack: WorkflowPack,
+            embed: Optional[Embed] = None, encoder: Optional[str] = None) -> WorkflowWorldModel:
+        key = (tenant_id, workflow)
+        encoder = encoder if embed is not None else None
+        stamp = (pack_version, encoder, store.outcome_fingerprint(tenant_id, workflow))
+        args = (key, stamp, store, tenant_id, workflow, pack, embed, encoder)
+        with self._lock:
+            hit = self._entries.get(key)
+            if hit is not None and hit[0] == stamp:
+                return hit[1]
+            # Only new outcomes since the last build, on a large workflow: answer with it, relearn in the background
+            if hit is not None and hit[0][:2] == stamp[:2] and hit[1].decided_cases >= BACKGROUND_FROM:
+                if key not in self._building:
+                    thread = threading.Thread(target=self._build_in_background, args=args, daemon=True)
+                    self._building[key] = thread
+                    thread.start()
+                return hit[1]
+        return self._build(*args)
+
+    def rebuilding(self, tenant_id: str, workflow: str) -> bool:
+        with self._lock:
+            return (tenant_id, workflow) in self._building
+
+    def wait(self, timeout: Optional[float] = None) -> None:
+        """Waits for the background rebuilds running now (for tests and shutdown)."""
+        with self._lock:
+            threads = list(self._building.values())
+        for thread in threads:
+            thread.join(timeout)

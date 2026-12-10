@@ -384,3 +384,36 @@ def test_server_without_its_own_llm_pauses_runs_of_tenants_without_one(loop, mon
     own = MockLLMProvider()
     loop.tenant_llm_resolver = _resolver({"c": own})
     assert loop.llm_for("c") is own
+
+
+# --- Where a tenant's messages go, in plain words ----------------------------------------------------------------
+
+def test_status_says_where_messages_go_and_whether_that_is_an_outside_service(tmp_path):
+    who = {"tenant_id": "a", "role": "approver", "key_id": "k1"}
+    server = {"kind": "groq", "model": "openai/gpt-oss-120b", "address": "https://api.groq.com/openai/v1"}
+    app = FastAPI()
+    app.include_router(build_tenant_llm_router(lambda: who, _store(tmp_path), describe_server_llm=lambda: server))
+    c = TestClient(app)
+    status = c.get("/v1/tenant/llm").json()
+    assert status["outside_service"] is True and "Groq (openai/gpt-oss-120b)" in status["messages_go_to"]
+    own = c.put("/v1/tenant/llm", json=BODY).json()
+    assert own["outside_service"] is True and "Your own LLM: gpt-x" in own["messages_go_to"]
+    assert "Nothing goes to the server's LLM" in own["messages_go_to"]
+    server["kind"] = "none"
+    gone = c.delete("/v1/tenant/llm").json()
+    assert gone["outside_service"] is False and "Messages stay on the server" in gone["messages_go_to"]
+
+
+@pytest.mark.parametrize("address, outside", [
+    ("https://api.openai.com/v1", True),
+    ("http://localhost:11434/v1", False),
+    ("http://10.0.0.5/v1", False),
+    ("http://192.168.1.20:8080/v1", False),
+    ("https://llm.internal/v1", False),
+    ("https://93.184.216.34/v1", True),
+    ("", True),
+])
+def test_only_this_machine_or_a_private_network_counts_as_not_outside(address, outside):
+    from api.tenant_llm import is_outside
+
+    assert is_outside(address) is outside

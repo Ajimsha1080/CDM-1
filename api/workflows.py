@@ -105,6 +105,11 @@ def build_workflow_router(
             raise HTTPException(status_code=404, detail="Case not found.")
         return case
 
+    def world_model(tenant_id: str, name: str, version: int, pack: WorkflowPack):
+        """This workflow's world model; it reads the messages too when a text encoder is on."""
+        embed = get_embedder()
+        return world_models.get(store, tenant_id, name, version, pack, embed, get_embedder_name() if embed else None)
+
     def encoders() -> Dict[str, Callable[[str], List[float]]]:
         found: Dict[str, Callable[[str], List[float]]] = {HASHED_ENCODER: hashed_words}
         embed = get_embedder()
@@ -211,12 +216,15 @@ def build_workflow_router(
             "autonomy_level": level["level"],
             "pack_version": version,
         })
-        world = world_models.get(store, tenant_id, name, version, pack)
+        world = world_model(tenant_id, name, version, pack)
         answers = {k: f.answer.value for k, f in assessment.facts.items()}
+        predicted = world.imagine(answers, records, req.text)
+        if predicted is not None:
+            predicted["rebuilding"] = world_models.rebuilding(tenant_id, name)
         assessment = assessment.model_copy(update={
             "neural_shadow": shadow_score(tenant_id, name, req.text, assessment, records, pack.final_actions),
-            "predicted_outcomes": world.imagine(answers, records),
-            "familiarity": world.familiarity(answers, records),
+            "predicted_outcomes": predicted,
+            "familiarity": world.familiarity(answers, records, req.text),
         })
         assessment = assessment.model_copy(update={
             "plan": plan_for_goal(pack.goal, assessment.predicted_outcomes, assessment.action),
@@ -363,7 +371,8 @@ def build_workflow_router(
         tenant_id = tenant["tenant_id"]
         version, pack = pack_or_404(tenant_id, name)
         return {
-            **world_models.get(store, tenant_id, name, version, pack).report(),
+            **world_model(tenant_id, name, version, pack).report(),
+            "rebuilding": world_models.rebuilding(tenant_id, name),
             "goal": pack.goal.model_dump() if pack.goal else None,
             "plan_check": plan_check(pack.goal, store.trainable(tenant_id, workflow=name)),
             "used_for_decision": False,

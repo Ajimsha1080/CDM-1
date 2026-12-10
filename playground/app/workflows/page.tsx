@@ -15,6 +15,51 @@ const button = "px-3 py-2 rounded-lg text-xs font-semibold disabled:opacity-50";
 type Pack = { name?: string; questions?: Record<string, string> } & Record<string, unknown>;
 const messageOf = (err: unknown, fallback: string) => (err instanceof Error && err.message) || fallback;
 
+const percent = (p?: number) => (p == null ? "" : `${Math.round(p * 100)}%`);
+
+/** What the learned parts think of this case. Advice only: the proposal comes from the rules, and you decide. */
+function Advice({ assessment, proposed }: { assessment: RefundCase["assessment"]; proposed: string }) {
+  const { familiarity, predicted_outcomes: predicted, plan, neural_shadow: network } = assessment;
+  if (!familiarity && !predicted && !plan && !network?.scores) return null;
+  return (
+    <div className="p-3 rounded-lg border border-[#E8E5DC] bg-[#FAFAF9] space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <b>Advice from past cases</b>
+        <span className="px-2 py-0.5 rounded-full border border-[#D6D3D1] text-[#57534E]">Advice only: never changes the proposal. You decide.</span>
+      </div>
+      {familiarity?.unfamiliar && (
+        <div role="alert" className="p-2 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]">
+          <b>Unfamiliar case:</b> past cases are little guide here, so check it with extra care. {familiarity.reasons.join(" ")}
+        </div>
+      )}
+      {familiarity && !familiarity.unfamiliar && (
+        <p className="text-[#57534E]">Similar to past cases (compared with {familiarity.compared_with}{familiarity.reads_text ? ", including the message" : ", by facts and records"}).</p>
+      )}
+      {predicted && (
+        <div>
+          <span className="text-[#57534E]">What tended to follow each action on similar cases (patterns, not proof){predicted.rebuilding ? "; relearning from new outcomes now" : ""}:</span>
+          {Object.entries(predicted.actions).map(([action, outcomes]) => (
+            <div key={action}>
+              {action === proposed ? <b>{action}</b> : action}:{" "}
+              {Object.entries(outcomes).map(([name, o]) => `${name.replace(/_/g, " ")} ${o.probability != null ? percent(o.probability) : `${o.hours} h`}`).join(", ")}
+              <span className="text-[#78716C]"> ({Object.values(outcomes)[0]?.cases} cases)</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {plan && (
+        <p>Best for the goal{plan.goal?.description ? ` (${plan.goal.description})` : ""}: <b>{plan.best_for_goal}</b>{plan.agrees_with_proposal ? ", same as the proposal." : ", which differs from the proposal."}</p>
+      )}
+      {network?.scores && (
+        <p>
+          The workflow&apos;s network would pick <b>{network.top_action}</b>{network.agrees_with_rules ? " (agrees with the rules)" : " (differs from the rules)"}:{" "}
+          {Object.entries(network.scores).map(([a, p]) => `${a} ${percent(p)}`).join(", ")}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function WorkflowsPage() {
   const [llm, setLlm] = useState<TenantLLMStatus | null>(null);
   const [packs, setPacks] = useState<WorkflowSummary[]>([]);
@@ -180,12 +225,13 @@ export default function WorkflowsPage() {
 
       <section className="luxury-card p-4 rounded-xl space-y-3">
         <h2 className="text-sm font-bold">Your LLM</h2>
-        {llm?.configured && llm.settings ? (
-          <p>
-            In use: <b>{llm.settings.model_name}</b> at {llm.settings.api_base} (key {llm.settings.key_hint}). Your data goes only to this LLM.
+        {llm?.configured && llm.settings && (
+          <p>In use: <b>{llm.settings.model_name}</b> (key {llm.settings.key_hint}).</p>
+        )}
+        {llm?.messages_go_to && (
+          <p className={`p-2 rounded-lg border ${llm.outside_service ? "border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]" : "border-[#E8E5DC] bg-white"}`}>
+            <b>Where your case messages go:</b> {llm.messages_go_to}
           </p>
-        ) : (
-          <p>No LLM of your own. The server&apos;s LLM, if it has one, is used.</p>
         )}
         {llm && !llm.can_store_keys && (
           <p className="text-[#9F1239]">This server cannot store keys yet: the operator must set CDM_SECRETS_KEY.</p>
@@ -278,6 +324,7 @@ export default function WorkflowsPage() {
                     </div>
                   ))}
                 </div>
+                <Advice assessment={open.assessment} proposed={open.proposed_action} />
                 {Object.keys(open.assessment.expected_outcomes || {}).length > 0 && (
                   <div>
                     <b>What happened after each action before:</b>

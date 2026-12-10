@@ -67,10 +67,14 @@ python -m compileall -q .
 CDM ships no pretrained network, so there are no weights to download. The decision core is rules; each workflow
 trains its own small network from its decided cases (`POST /v1/workflows/{name}/neural/train`).
 
-### Optional: a text encoder, to match text by meaning
+### A text encoder, to match text by meaning
 
-Without one, CDM compares texts by their words (hashed words). To compare them by meaning, name a Hugging Face
-encoder:
+**The Docker image includes one and turns it on:** `sentence-transformers/all-MiniLM-L6-v2`, pinned to revision
+`1110a243` and checked against its file hashes when the image is built. To build without it, pass
+`--build-arg TEXT_ENCODER=`; to turn it off in a running container, set `CDM_TEXT_ENCODER=` (empty).
+
+Outside Docker it is off unless you name one; CDM then compares texts by their words (hashed words). To compare them
+by meaning, name a Hugging Face encoder:
 
 ```bash
 export CDM_TEXT_ENCODER=sentence-transformers/all-MiniLM-L6-v2   # 22.7M parameters, about 10 ms per text on CPU

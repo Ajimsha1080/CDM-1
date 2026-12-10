@@ -29,7 +29,7 @@ from cdm.inference.pipeline import CognitiveDecisionModel
 from cdm.inference.engines import create_decision_engine
 from cdm.learning.human_decisions import HumanDecisionStore
 from api.refunds import build_refund_router
-from api.tenant_llm import build_tenant_llm_router
+from api.tenant_llm import build_tenant_llm_router, where_messages_go
 from api.workflows import build_workflow_router
 from cdm.workflows.pack_store import PackStore
 from cdm.learning.general_scorer import ScorerStore
@@ -422,6 +422,12 @@ async def lifespan(app: FastAPI):
                 "The server LLM is the scripted MOCK: agent runs of tenants without their own LLM follow scripted "
                 "answers. Set GROQ_API_KEY, or CDM_LLM_PROVIDER=none if every tenant brings its own LLM, "
                 "and CDM_REQUIRE_REAL_LLM=1 to refuse to start instead."
+            )
+        if is_prod and server_llm_kind() == "groq":
+            logger.warning(
+                "Messages of tenants without their own LLM are sent to Groq, an outside service, to be read. "
+                "For data that must not leave your providers, set CDM_LLM_PROVIDER=none and have each tenant add "
+                "its own LLM (PUT /v1/tenant/llm)."
             )
         # A tenant that saved its own LLM is served by it, in every layer
         runtime_cognitive_engine.tenant_llm_resolver = TENANT_LLMS.provider_for
@@ -1515,7 +1521,9 @@ app.include_router(
         get_tenant_llm=get_tenant_cognition,
     )
 )
-app.include_router(build_tenant_llm_router(authenticate=authenticate_and_rate_limit, store=TENANT_LLMS))
+app.include_router(build_tenant_llm_router(
+    authenticate=authenticate_and_rate_limit, store=TENANT_LLMS, describe_server_llm=lambda: describe_server_llm(),
+))
 
 
 def get_case_embedder() -> Optional[Any]:
@@ -1964,10 +1972,22 @@ def get_diagnostics(tenant: Dict[str, str] = Depends(authenticate_and_rate_limit
         },
         "llm": {
             "server_llm": server_llm_kind(),
+            **where_messages_go(TENANT_LLMS.get(tenant["tenant_id"]), describe_server_llm()),
             "tenant_has_own_llm": TENANT_LLMS.get(tenant["tenant_id"]) is not None,
             "tenant_keys_can_be_stored": TENANT_LLMS.can_store_keys,
         },
     }
+
+
+def describe_server_llm() -> Dict[str, Any]:
+    """The server's LLM: its kind, and for Groq the model and address that tenants' messages are sent to."""
+    kind = server_llm_kind()
+    llm = getattr(runtime_agent_loop, "llm", None)
+    out: Dict[str, Any] = {"kind": kind}
+    if kind == "groq":
+        out["model"] = getattr(getattr(llm, "config", None), "model_name", None)
+        out["address"] = getattr(llm, "api_base", None)
+    return out
 
 
 def server_llm_kind() -> str:

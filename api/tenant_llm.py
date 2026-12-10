@@ -1,7 +1,9 @@
 """Bring-your-own LLM: a tenant saves, checks and removes its own OpenAI-compatible model."""
 
+import ipaddress
 import time
 from typing import Any, Callable, Dict, Optional
+from urllib.parse import urlparse
 
 import requests
 from fastapi import APIRouter, Depends, HTTPException
@@ -24,6 +26,53 @@ class TenantLLMStatus(BaseModel):
     configured: bool
     settings: Optional[TenantLLMSettings] = None
     can_store_keys: bool
+    # Where this tenant's case messages are sent to be read, in plain words, and whether that is an outside service
+    messages_go_to: Optional[str] = None
+    outside_service: Optional[bool] = None
+
+
+def is_outside(api_base: Optional[str]) -> bool:
+    """False only for this machine or a private network address; any other host, or none, counts as outside."""
+    host = (urlparse(api_base or "").hostname or "").lower()
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return not (ip.is_private or ip.is_loopback)
+
+
+def where_messages_go(settings: Optional[TenantLLMSettings], server: Dict[str, Any]) -> Dict[str, Any]:
+    """In plain words: which LLM reads this tenant's messages. server: the server LLM's kind, model and address."""
+    if settings is not None:
+        outside = is_outside(settings.api_base)
+        return {
+            "messages_go_to": f"Your own LLM: {settings.model_name} at {settings.api_base}"
+            + (", an outside service you chose." if outside else ", on your own network.")
+            + " Nothing goes to the server's LLM.",
+            "outside_service": outside,
+        }
+    kind = server.get("kind")
+    if kind == "groq":
+        return {
+            "messages_go_to": f"The server's LLM: Groq ({server.get('model') or 'unknown model'}) at "
+            f"{server.get('address') or 'its API'}, an outside service. To keep messages with a provider you choose, "
+            "add your own LLM.",
+            "outside_service": True,
+        }
+    if kind == "none":
+        return {
+            "messages_go_to": "No LLM: the server has none and you have not added one. Messages stay on the server; "
+            "facts come only from what you send and from your reviewers.",
+            "outside_service": False,
+        }
+    if kind == "mock":
+        return {
+            "messages_go_to": "The server's scripted test LLM, not for real use. Messages stay on the server.",
+            "outside_service": False,
+        }
+    return {"messages_go_to": "Unknown: the server could not say which LLM it uses.", "outside_service": None}
 
 
 class TenantLLMCheck(BaseModel):
@@ -33,8 +82,17 @@ class TenantLLMCheck(BaseModel):
     error: Optional[str] = None
 
 
-def build_tenant_llm_router(authenticate: Callable[..., Dict[str, Any]], store: TenantLLMStore) -> APIRouter:
+def build_tenant_llm_router(
+    authenticate: Callable[..., Dict[str, Any]], store: TenantLLMStore,
+    describe_server_llm: Callable[[], Dict[str, Any]] = lambda: {"kind": "unknown"},
+) -> APIRouter:
     router = APIRouter(prefix="/v1/tenant/llm", tags=["Tenant LLM"])
+
+    def status_of(settings: Optional[TenantLLMSettings], can_store_keys: bool) -> TenantLLMStatus:
+        return TenantLLMStatus(
+            configured=settings is not None, settings=settings, can_store_keys=can_store_keys,
+            **where_messages_go(settings, describe_server_llm()),
+        )
 
     def require_approver(tenant: Dict[str, Any]) -> None:
         if tenant.get("role", "agent") != "approver":
@@ -43,8 +101,7 @@ def build_tenant_llm_router(authenticate: Callable[..., Dict[str, Any]], store: 
     @router.get("", response_model=TenantLLMStatus)
     def get_tenant_llm(tenant: Dict[str, Any] = Depends(authenticate)):
         """Which LLM this tenant uses. The API key is never returned, only its last characters."""
-        settings = store.get(tenant["tenant_id"])
-        return TenantLLMStatus(configured=settings is not None, settings=settings, can_store_keys=store.can_store_keys)
+        return status_of(store.get(tenant["tenant_id"]), store.can_store_keys)
 
     @router.put("", response_model=TenantLLMStatus)
     def set_tenant_llm(req: TenantLLMRequest, tenant: Dict[str, Any] = Depends(authenticate)):
@@ -61,7 +118,7 @@ def build_tenant_llm_router(authenticate: Callable[..., Dict[str, Any]], store: 
             )
         except SecretsKeyMissing as e:
             raise HTTPException(status_code=503, detail=str(e))
-        return TenantLLMStatus(configured=True, settings=settings, can_store_keys=True)
+        return status_of(settings, True)
 
     @router.delete("", response_model=TenantLLMStatus)
     def delete_tenant_llm(tenant: Dict[str, Any] = Depends(authenticate)):
@@ -69,7 +126,7 @@ def build_tenant_llm_router(authenticate: Callable[..., Dict[str, Any]], store: 
         require_approver(tenant)
         if not store.delete(tenant["tenant_id"]):
             raise HTTPException(status_code=404, detail="This tenant has no LLM of its own.")
-        return TenantLLMStatus(configured=False, can_store_keys=store.can_store_keys)
+        return status_of(None, store.can_store_keys)
 
     @router.post("/check", response_model=TenantLLMCheck)
     def check_tenant_llm(tenant: Dict[str, Any] = Depends(authenticate)):

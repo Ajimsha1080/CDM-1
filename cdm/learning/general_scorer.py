@@ -11,6 +11,7 @@ but they never change what is proposed.
 
 import hashlib
 import json
+import logging
 import math
 import re
 import sqlite3
@@ -35,6 +36,9 @@ MIN_TEST_CASES = 6  # cases held out (the most recent ones) to measure the train
 TEST_SHARE = 0.2
 EPOCHS = 300
 MAX_TEXT = 4000
+RETRAIN_EVERY = 20  # new usable decided cases before a network in use is retrained automatically...
+RETRAIN_SHARE = 0.10  # ...or this share of the cases it was trained on, whichever is larger
+log = logging.getLogger(__name__)
 
 
 class NotEnoughData(ValueError):
@@ -289,3 +293,93 @@ def shadow_stats(cases: Sequence[Any]) -> Dict[str, Any]:
         "network_agreement": round(hits / len(scored), 4) if scored else None,
         "rules_agreement": round(rule_hits / len(scored), 4) if scored else None,
     }
+
+
+# --- Retraining automatically ------------------------------------------------------------------------------------
+
+class AutoRetrainer:
+    """Keeps a workflow's network up to date: retrains it in the background when enough new decisions arrived, or when
+    the server's text encoder changed, by the same held-out measurement as a manual training.
+
+    Only a network an approver turned on is retrained: the first training stays an approver's choice, and a network
+    turned off stays off. A retraining finished after someone turned the network off or trained a newer one is dropped.
+    """
+
+    RULE = (f"after {RETRAIN_EVERY} new decided cases or {RETRAIN_SHARE:.0%} more than it was trained on, whichever is "
+            "larger, or when the server's text encoder changes")
+
+    def __init__(self, scorers: ScorerStore):
+        self.scorers = scorers
+        self._lock = threading.Lock()
+        self._running: Dict[Tuple[str, str], threading.Thread] = {}
+        self._last: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+    @staticmethod
+    def reason(latest: Optional[Dict[str, Any]], usable: int, encoder_name: str) -> Optional[str]:
+        """Why the network in use should be retrained now, or None."""
+        if latest is None:
+            return None
+        if latest["encoder"] != encoder_name:
+            return f"The server's text encoder is now {encoder_name}; version {latest['version']} used {latest['encoder']}."
+        trained = int(latest["evaluation"].get("final_model_trained_on") or 0)
+        new = usable - trained
+        if new >= max(RETRAIN_EVERY, math.ceil(trained * RETRAIN_SHARE)):
+            return f"{new} new decided cases since version {latest['version']}, which learned from {trained}."
+        return None
+
+    def maybe_start(self, tenant_id: str, workflow: str, load_cases: Callable[[], Sequence[Any]],
+                    encoders: Dict[str, TextEncoder]) -> Optional[str]:
+        """Starts a background retraining when one is due; returns why, or None."""
+        key = (tenant_id, workflow)
+        with self._lock:
+            if key in self._running:
+                return None
+        latest = self.scorers.latest(tenant_id, workflow)
+        if latest is None:
+            return None
+        cases = list(load_cases())
+        encoder_name = next((n for n in encoders if n != HASHED_ENCODER), HASHED_ENCODER)
+        why = self.reason(latest, len(_usable(cases)), encoder_name)
+        if why is None:
+            return None
+        with self._lock:
+            if key in self._running:
+                return None
+            thread = threading.Thread(
+                target=self._run, args=(key, cases, encoders[encoder_name], encoder_name, why, latest["version"]), daemon=True,
+            )
+            self._running[key] = thread
+            thread.start()
+        return why
+
+    def _run(self, key, cases, encode, encoder_name, why, based_on) -> None:
+        try:
+            scorer, evaluation = train(cases, encode, encoder_name)
+            scorer.meta = {**evaluation, "retrained_because": why}
+            latest = self.scorers.latest(*key)
+            if latest is None or latest["version"] != based_on:
+                self._last[key] = {"dropped": "The network was turned off or replaced while this retraining ran.", "at": time.time()}
+                return
+            version = self.scorers.save(*key, scorer, "auto:retrain")
+            self._last[key] = {"version": version, "reason": why, "evaluation": scorer.meta, "at": time.time()}
+        except NotEnoughData as e:
+            self._last[key] = {"error": str(e), "at": time.time()}
+        except Exception as e:  # the network in use keeps scoring; the next decision tries again
+            log.exception("Automatic retraining failed for %s", key)
+            self._last[key] = {"error": f"{type(e).__name__}: {str(e)[:300]}", "at": time.time()}
+        finally:
+            with self._lock:
+                self._running.pop(key, None)
+
+    def status(self, tenant_id: str, workflow: str) -> Dict[str, Any]:
+        key = (tenant_id, workflow)
+        with self._lock:
+            running = key in self._running
+        return {"retrains": self.RULE, "training_now": running, "last": self._last.get(key)}
+
+    def wait(self, timeout: Optional[float] = None) -> None:
+        """Waits for the retrainings running now (for tests and shutdown)."""
+        with self._lock:
+            threads = list(self._running.values())
+        for thread in threads:
+            thread.join(timeout)

@@ -191,3 +191,90 @@ def test_shadow_stats_count_only_decided_scored_cases():
              C("pending", {"top_action": "a"}, "a", None), C("decided", None, "a", "a"), C("decided", {"unavailable": "x"}, "a", "a")]
     assert shadow_stats(cases) == {"scored_and_decided": 2, "network_agreement": 0.5, "rules_agreement": 0.0}
     assert shadow_stats([])["network_agreement"] is None
+
+
+# --- Retraining automatically ------------------------------------------------------------------------------------
+
+@pytest.fixture
+def auto(tmp_path):
+    """Like client, keeping the router so a test can wait for the retrainings it started."""
+    who = {"tenant_id": "a", "role": "approver", "key_id": "k1"}
+    db = str(tmp_path / "h.db")
+    store, packs, scorers = HumanDecisionStore(db), PackStore(db), ScorerStore(db)
+    embed = {"fn": None}
+    router = build_workflow_router(lambda: who, store, packs, lambda t: None, get_embedder=lambda: embed["fn"], scorers=scorers)
+    app = FastAPI()
+    app.include_router(router)
+    c = TestClient(app)
+    c.store, c.scorers, c.embed, c.retrainer = store, scorers, embed, router.network_retrainer
+    assert c.put("/v1/workflows/loan_hardship", json=json.loads(LOAN.model_dump_json(by_alias=True, exclude_none=True))).status_code == 200
+    yield c
+    c.retrainer.wait(60)
+
+
+def test_a_network_in_use_retrains_itself_after_enough_new_decisions(auto):
+    from cdm.learning.general_scorer import RETRAIN_EVERY
+
+    _decided(auto, _texts(60))
+    assert auto.post("/v1/workflows/loan_hardship/neural/train").json()["version"] == 1
+    _decided(auto, _texts(RETRAIN_EVERY - 1, seed=1))
+    auto.retrainer.wait(60)
+    status = auto.get("/v1/workflows/loan_hardship/neural").json()
+    assert status["network"]["version"] == 1 and status["auto_retrain"]["last"] is None
+    _decided(auto, _texts(1, seed=2))  # the decision that makes it due
+    auto.retrainer.wait(60)
+    status = auto.get("/v1/workflows/loan_hardship/neural").json()
+    network = status["network"]
+    assert network["version"] == 2 and network["set_by"] == "auto:retrain"
+    assert network["evaluation"]["final_model_trained_on"] == 60 + RETRAIN_EVERY
+    assert f"{RETRAIN_EVERY} new decided cases since version 1" in network["evaluation"]["retrained_because"]
+    assert status["auto_retrain"]["training_now"] is False and status["auto_retrain"]["last"]["version"] == 2
+    # Measured on held-out cases like any training, and still shadow only
+    case = auto.post("/v1/workflows/loan_hardship/cases",
+                     json={"text": "I blew my savings at the casino, more time please", "records": FULL, "facts": YES}).json()
+    assert case["assessment"]["neural_shadow"]["model_version"] == 2 and case["proposed_action"] == "offer_payment_plan"
+
+
+def test_no_network_is_started_or_turned_back_on_without_an_approver(auto):
+    _decided(auto, _texts(60))
+    auto.retrainer.wait(60)
+    assert auto.get("/v1/workflows/loan_hardship/neural").json()["network"] is None  # never trained: stays so
+    auto.post("/v1/workflows/loan_hardship/neural/train")
+    assert auto.delete("/v1/workflows/loan_hardship/neural").status_code == 200
+    _decided(auto, _texts(40, seed=3))
+    auto.retrainer.wait(60)
+    assert auto.get("/v1/workflows/loan_hardship/neural").json()["network"] is None  # turned off: stays off
+
+
+def test_a_new_text_encoder_makes_the_network_relearn_with_it(auto):
+    _decided(auto, _texts(40))
+    assert auto.post("/v1/workflows/loan_hardship/neural/train").json()["evaluation"]["encoder"] == HASHED_ENCODER
+    auto.embed["fn"] = lambda text: hashed_words("enc " + text, dim=32)  # the server now has a text encoder
+    _decided(auto, _texts(1, seed=4))
+    auto.retrainer.wait(60)
+    network = auto.get("/v1/workflows/loan_hardship/neural").json()["network"]
+    assert network["version"] == 2 and network["encoder"] == TEXT_ENCODER
+    assert "text encoder is now" in network["evaluation"]["retrained_because"]
+
+
+def test_a_retraining_overtaken_by_a_person_is_dropped(auto):
+    _decided(auto, _texts(40))
+    auto.post("/v1/workflows/loan_hardship/neural/train")
+    auto.post("/v1/workflows/loan_hardship/neural/train")  # version 2, set by a person while version 1 was retraining
+    key = ("a", "loan_hardship")
+    auto.retrainer._run(key, auto.store.trainable("a", workflow="loan_hardship"), hashed_words, HASHED_ENCODER, "test", 1)
+    assert auto.scorers.latest(*key)["version"] == 2
+    assert "turned off or replaced" in auto.get("/v1/workflows/loan_hardship/neural").json()["auto_retrain"]["last"]["dropped"]
+
+
+def test_when_a_retraining_is_due():
+    from cdm.learning.general_scorer import AutoRetrainer
+
+    latest = {"version": 3, "encoder": HASHED_ENCODER, "evaluation": {"final_model_trained_on": 100}}
+    assert AutoRetrainer.reason(None, 500, HASHED_ENCODER) is None
+    assert AutoRetrainer.reason(latest, 119, HASHED_ENCODER) is None
+    assert "20 new decided cases" in AutoRetrainer.reason(latest, 120, HASHED_ENCODER)
+    big = {**latest, "evaluation": {"final_model_trained_on": 1000}}
+    assert AutoRetrainer.reason(big, 1099, HASHED_ENCODER) is None  # 10% of 1,000 is more than 20
+    assert AutoRetrainer.reason(big, 1100, HASHED_ENCODER) is not None
+    assert "text encoder is now" in AutoRetrainer.reason(latest, 100, TEXT_ENCODER)

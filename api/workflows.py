@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from cdm.learning.autonomy import autonomy
 from cdm.learning.case_memory import find_precedents, semantic_precedents_enabled
 from cdm.learning.general_scorer import (
-    HASHED_ENCODER, TEXT_ENCODER, NotEnoughData, ScorerStore, hashed_words, shadow_stats, train,
+    HASHED_ENCODER, TEXT_ENCODER, AutoRetrainer, NotEnoughData, ScorerStore, hashed_words, shadow_stats, train,
 )
 from cdm.learning.human_decisions import AlreadyDecided, HumanCase, HumanDecisionStore
 from cdm.learning.outcomes import expected_outcomes
@@ -84,6 +84,7 @@ def build_workflow_router(
     router = APIRouter(prefix="/v1/workflows", tags=["Workflows"])
     WorkflowName = Path(..., pattern=NAME_PATTERN)
     world_models = WorldModelCache()
+    retrainer = AutoRetrainer(scorers) if scorers is not None else None
 
     def require(tenant: Dict[str, Any], *roles: str) -> None:
         if tenant.get("role", "agent") not in roles:
@@ -121,8 +122,11 @@ def build_workflow_router(
         """The general network's view of a case, when one is trained. Never changes the proposed action."""
         if scorers is None:
             return None
-        scorer, problem = scorers.load(tenant_id, name, encoders())
+        found = encoders()
+        scorer, problem = scorers.load(tenant_id, name, found)
         if scorer is None:
+            if problem and retrainer is not None:  # trained with an encoder no longer loaded: retrain with this one
+                retrainer.maybe_start(tenant_id, name, lambda: store.trainable(tenant_id, workflow=name), found)
             return {"unavailable": problem} if problem else None
         scores = scorer.score(text, assessment.model_dump(mode="json"), records, actions)
         top = max(scores, key=scores.get)
@@ -271,9 +275,12 @@ def build_workflow_router(
         reviewer = f"{req.operator_id}@key:{tenant.get('key_id', 'unknown')}"
         reviewed = {k: v.value for k, v in req.facts.items()} if req.facts else None
         try:
-            return store.decide(tenant_id, case_id, req.action, reviewer, req.note, reviewed)
+            decided = store.decide(tenant_id, case_id, req.action, reviewer, req.note, reviewed)
         except AlreadyDecided as e:
             raise HTTPException(status_code=409, detail=str(e))
+        if retrainer is not None:  # enough new decisions: the network in use relearns in the background
+            retrainer.maybe_start(tenant_id, name, lambda: store.trainable(tenant_id, workflow=name), encoders())
+        return decided
 
     @router.post("/{name}/cases/{case_id}/outcome", response_model=HumanCase)
     def record_outcome(
@@ -385,7 +392,10 @@ def build_workflow_router(
         tenant_id = tenant["tenant_id"]
         pack_or_404(tenant_id, name)
         decided = store.list(tenant_id, status="decided", limit=200, workflow=name)
-        return {"network": store_.latest(tenant_id, name), "mode": "shadow", "shadow": shadow_stats(decided)}
+        return {
+            "network": store_.latest(tenant_id, name), "mode": "shadow", "shadow": shadow_stats(decided),
+            "auto_retrain": retrainer.status(tenant_id, name) if retrainer is not None else None,
+        }
 
     @router.delete("/{name}/neural")
     def turn_off_network(name: str = WorkflowName, tenant: Dict[str, Any] = Depends(authenticate)):
@@ -395,4 +405,5 @@ def build_workflow_router(
             raise HTTPException(status_code=404, detail="This workflow has no network in use.")
         return {"name": name, "network": None}
 
+    router.network_retrainer = retrainer  # for tests and shutdown: waits for retrainings running now
     return router

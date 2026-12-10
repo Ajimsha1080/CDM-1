@@ -139,10 +139,16 @@ DELETE /v1/workflows/{name}/neural         # approver; stops shadow scoring (ear
   decisions on cases decided since.
 - The text encoder is hashed words (word and word-pair counts), unless the server loads one (`CDM_TEXT_ENCODER`,
   see [INSTALLATION.md](INSTALLATION.md)). A network records the encoder it was trained with, by model name, and
-  works only with that one; otherwise the case shows `neural_shadow.unavailable`. Retrain after changing encoder.
+  works only with that one; otherwise the case shows `neural_shadow.unavailable` until it has relearned (below).
+- **It keeps itself up to date.** Once an approver has trained it, it retrains in the background after 20 new decided
+  cases or 10% more than it learned from, whichever is larger, and when the server's text encoder changes; each
+  retraining is measured on held-out cases like a manual one, saved as a new version with `set_by: auto:retrain`
+  and `evaluation.retrained_because`. `GET .../neural` shows `auto_retrain`: the rule, whether one runs now, and the
+  last result. It never trains a workflow nobody turned on, and a network turned off stays off.
 - With few cases it learns little: on 48 training cases it can miss wording it has never seen.
 
-CDM has no other neural network: the earlier customer-support network was removed.
+CDM's only other network of its own is the world model's challenger (section 7). The earlier customer-support
+network was removed.
 
 ## 7. A world model for your workflow (what tends to follow each action)
 

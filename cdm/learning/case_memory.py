@@ -36,6 +36,11 @@ def _embedding(embed: Callable[[str], List[float]], key: str, text: str) -> List
     return _EMBEDDINGS[key]
 
 
+def forget_case(tenant_id: str, case_id: str) -> None:
+    """After a case is erased: drops its message's embedding, so memory no longer holds it."""
+    _EMBEDDINGS.pop(f"{tenant_id}:{case_id}", None)
+
+
 def find_precedents(
     store: HumanDecisionStore,
     tenant_id: str,

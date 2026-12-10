@@ -131,15 +131,16 @@ class GeneralScorer:
 
 def train(
     cases: Sequence[Any], encode: TextEncoder, encoder_name: str, seed: int = 0,
-    previous: Optional["GeneralScorer"] = None, previous_saw: int = 0,
+    previous: Optional["GeneralScorer"] = None, previous_through: Optional[float] = None,
 ) -> Tuple[GeneralScorer, Dict[str, Any]]:
     """Trains on older decided cases and measures on the most recent ones, which it never saw.
 
     The measurement compares the network's top action, and the rules' proposal, with what the person chose on the
     same held-out cases. The returned network is then retrained on every case, so it also learns from the newest.
 
-    previous: the network in use, which learned from the first previous_saw of these cases. It is measured too, on the
-    held-out cases neither network saw, so a retraining can be kept only if it does at least as well.
+    previous: the network in use, which learned from cases decided up to previous_through (Unix seconds). It is measured
+    too, on the held-out cases decided after that, which neither network saw, so a retraining can be kept only if it
+    does at least as well. By date, not by position: imported history sorts in before the cases it learned from.
     """
     usable = _usable(cases)
     if len(usable) < MIN_CASES:
@@ -196,8 +197,7 @@ def train(
     rule_hits = sum(c.proposed_action == c.human_action for c in recent)
     comparison = None
     if previous is not None:
-        first_test = len(usable) - n_test
-        unseen = [i for i in range(n_test) if first_test + i >= previous_saw]
+        unseen = [i for i in range(n_test) if previous_through is None or (recent[i].decided_at or 0.0) > previous_through]
         if unseen:
             new_hits = sum(int(picked[i] == target[i]) for i in unseen)
             old_hits = 0
@@ -216,6 +216,7 @@ def train(
         "network_agreement": round(hits / len(recent), 4),
         "rules_agreement": round(rule_hits / len(recent), 4),
         "final_model_trained_on": len(usable),
+        "trained_through": max(c.decided_at or 0.0 for c in usable),
         "encoder": encoder_name,
         "seconds": round(time.time() - started, 1),
     }
@@ -342,7 +343,9 @@ class ScorerStore:
             net.load_state_dict(load_tensors(bytes(row["weights"])))
             if len(self._loaded) >= 64:
                 self._loaded.pop(next(iter(self._loaded)))
-            self._loaded[key] = GeneralScorer(net, row["encoder"], row["dim"], encode, json.loads(row["evaluation_json"] or "{}"))
+            loaded = GeneralScorer(net, row["encoder"], row["dim"], encode, json.loads(row["evaluation_json"] or "{}"))
+            loaded.version = row["version"]
+            self._loaded[key] = loaded
         return self._loaded[key], None
 
 
@@ -428,8 +431,19 @@ class AutoRetrainer:
             return None
         previous, _ = self.scorers.load(tenant_id, workflow, encoders)
         started = self._start(key, cases, encoders[encoder_name], encoder_name, why, latest["version"], previous,
-                              int(latest["evaluation"].get("final_model_trained_on") or 0))
+                              self._trained_through(latest, cases))
         return why if started else None
+
+    @staticmethod
+    def _trained_through(latest: Dict[str, Any], cases: Sequence[Any]) -> float:
+        """The decision date up to which the network in use learned. Networks saved before this was recorded: the date
+        of the last case it counted, which is right unless history was imported or erased since."""
+        through = latest["evaluation"].get("trained_through")
+        if through is not None:
+            return float(through)
+        saw = int(latest["evaluation"].get("final_model_trained_on") or 0)
+        dates = sorted(c.decided_at or 0.0 for c in _usable(cases))
+        return dates[min(saw, len(dates)) - 1] if saw and dates else 0.0
 
     def after_erasure(self, tenant_id: str, workflow: str, load_cases: Callable[[], Sequence[Any]],
                       encoders: Dict[str, TextEncoder]) -> Dict[str, Any]:
@@ -446,16 +460,16 @@ class AutoRetrainer:
             if running is not None:  # it learned from the erased case too: its result will be dropped
                 running.join()
             out["retraining"] = self._start(
-                key, list(load_cases()), encoders[encoder_name], encoder_name, "A case was erased.", None, None, 0,
+                key, list(load_cases()), encoders[encoder_name], encoder_name, "A case was erased.", None, None, None,
             )
         return out
 
-    def _run(self, key, cases, encode, encoder_name, why, based_on, previous, previous_saw) -> None:
+    def _run(self, key, cases, encode, encoder_name, why, based_on, previous, previous_through) -> None:
         """based_on: the version in use when this started (None: none, after an erasure)."""
         event: Dict[str, Any] = {"reason": why}
         try:
             with self._slots:
-                scorer, evaluation = train(cases, encode, encoder_name, previous=previous, previous_saw=previous_saw)
+                scorer, evaluation = train(cases, encode, encoder_name, previous=previous, previous_through=previous_through)
             event["usable"] = evaluation["final_model_trained_on"]
             latest = self.scorers.latest(*key)
             if (latest["version"] if latest else None) != based_on:

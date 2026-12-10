@@ -15,6 +15,27 @@ from pydantic import BaseModel
 from cdm.inference.provenance import PredictionProvenance
 
 
+def _size(path: str) -> Optional[int]:
+    """The file's length, or None when it does not exist."""
+    try:
+        return os.path.getsize(path)
+    except FileNotFoundError:
+        return None
+
+
+def _restore_size(path: str, size: Optional[int]) -> None:
+    """Cuts a file back to an earlier length (or removes it when it did not exist), undoing lines appended since."""
+    try:
+        if size is None:
+            if os.path.exists(path):
+                os.remove(path)
+        elif _size(path) not in (None, size):
+            with open(path, "r+b") as f:
+                f.truncate(size)
+    except OSError:
+        pass  # the verification reports what could not be undone
+
+
 class AgentStepAuditRecord(BaseModel):
     run_id: str
     step_number: int
@@ -296,8 +317,12 @@ class AuditTrailManager:
         with self._lock:
             now = time.time()
             conn = self._get_head_conn()
+            sizes: Dict[str, Optional[int]] = {}
             try:
                 conn.execute("BEGIN IMMEDIATE;")
+                # Both files are written before the commit: remember how long they were, so a failure leaves them as
+                # the anchored heads describe them instead of looking truncated or tampered with
+                sizes = {path: _size(path) for path in (self.run_index_path, self._get_run_file(run_id))}
                 row = conn.execute(
                     "SELECT head_seq, head_hash FROM audit_run_heads WHERE run_id = ?;",
                     (run_id,),
@@ -394,6 +419,8 @@ class AuditTrailManager:
                     conn.rollback()
                 except Exception:
                     pass
+                for path, size in sizes.items():
+                    _restore_size(path, size)
                 raise
             finally:
                 conn.close()

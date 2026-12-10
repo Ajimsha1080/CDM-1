@@ -62,7 +62,9 @@ and apostrophe style. It takes no patterns, so it cannot be made slow. Use it fo
 a person, as `refund_request` does for "it works fine" next to a reported fault.
 
 A comparison with a record that is not known is false; only `missing` matches it. Reasons may use `{record.x}` and
-`{policy.y}`. Every name and type is checked when the pack is saved.
+`{policy.y}`. Every name and type is checked when the pack is saved, and so are the policy values you already set: a
+new version they no longer fit (say, a lower maximum) is refused until you change the policy to values both versions
+accept, so a limit is never changed behind your back.
 
 ```bash
 curl -X PUT $CDM/v1/workflows/loan_hardship -H "Authorization: Bearer $APPROVER_KEY" \
@@ -154,7 +156,9 @@ curl $CDM/v1/workflows/loan_hardship/stats    -H "Authorization: Bearer $APPROVE
 ```
 
 The LLM check counts confident mistakes apart from a cautious "unknown", and sends fixed probe messages that must
-get no unsupported "yes". Both also work for the built-in workflow under the name `refund`.
+get no unsupported "yes". Both also work for the built-in workflow under the name `refund`. A check counts only for
+the LLM it measured (provider, model and address) and the workflow's questions as worded then: after you change
+either, levels that need a passed check wait for a new one.
 
 | Level | Name | Needs |
 |---|---|---|

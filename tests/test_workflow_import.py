@@ -139,3 +139,28 @@ def test_messages_go_to_the_llm_only_when_asked(tmp_path):
     c.put("/v1/workflows/loan_hardship", json=json.loads(LOAN.model_dump_json(by_alias=True, exclude_none=True)))
     assert c.post(URL, json={"cases": _history(10)}).json()["imported"] == 10
     assert llm.calls == 0
+
+
+def test_the_legacy_refund_endpoints_reach_only_refund_cases(tmp_path):
+    from api.refunds import build_refund_router
+
+    db = str(tmp_path / "h.db")
+    store = HumanDecisionStore(db)
+    who = lambda: {"tenant_id": "a", "role": "approver", "key_id": "k1"}  # noqa: E731
+    app = FastAPI()
+    app.include_router(build_workflow_router(who, store, PackStore(db), lambda t: None))
+    app.include_router(build_refund_router(who, store, lambda: None, lambda **kw: None))
+    c = TestClient(app)
+    c.put("/v1/workflows/loan_hardship", json=json.loads(LOAN.model_dump_json(by_alias=True, exclude_none=True)))
+    loan = c.post("/v1/workflows/loan_hardship/cases", json={"text": "I lost my job.", "records": FULL, "facts": YES}).json()
+    other = f"/v1/refunds/cases/{loan['case_id']}"
+
+    assert c.get(other).status_code == 404
+    assert c.post(f"{other}/decision", json={"action": "act_issue_refund", "operator_id": "jo"}).status_code == 404
+    assert store.get("a", loan["case_id"]).status == "pending"
+    assert c.get("/v1/refunds/cases").json() == []
+    assert c.get("/v1/refunds/stats").json()["cases"] == 0
+
+    c.post(f"/v1/workflows/loan_hardship/cases/{loan['case_id']}/decision", json={"action": "offer_payment_plan", "operator_id": "jo"})
+    assert c.post(f"{other}/outcome", json={"resolved": True}).status_code == 404
+    assert store.get("a", loan["case_id"]).outcome is None

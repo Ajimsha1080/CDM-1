@@ -77,11 +77,17 @@ class _TextMeaning:
         self.embed = embed
         unique = list(dict.fromkeys(texts))
         vectors = np.array([list(embed(t)) for t in unique], dtype=np.float64)
-        pca = PCA(n_components=min(TEXT_DIMS, len(texts) - 1, vectors.shape[1]), random_state=0).fit(vectors)
-        keep = int(np.sum(pca.explained_variance_ > 1e-9))  # directions in which the messages differ at all
-        self.mean, self.axes = pca.mean_, pca.components_[:keep]
-        self.spread = np.sqrt(pca.explained_variance_[:keep])
-        self.dims = keep
+        # Directions come from the distinct messages: many copies of one message (e.g. a placeholder text) add none
+        n_components = min(TEXT_DIMS, len(unique) - 1, vectors.shape[1])
+        if n_components < 1:
+            self.mean = vectors.mean(axis=0)
+            self.axes, self.spread, self.dims = np.zeros((0, vectors.shape[1])), np.zeros(0), 0
+        else:
+            pca = PCA(n_components=n_components, random_state=0).fit(vectors)
+            keep = int(np.sum(pca.explained_variance_ > 1e-9))  # directions in which the messages differ at all
+            self.mean, self.axes = pca.mean_, pca.components_[:keep]
+            self.spread = np.sqrt(pca.explained_variance_[:keep])
+            self.dims = keep
         # The past messages, encoded once here, are not encoded again when the models learn from them
         self._known = dict(zip(unique, self._project(vectors)))
         self._last: Tuple[Optional[str], List[float]] = (None, [])
@@ -93,9 +99,13 @@ class _TextMeaning:
         known = self._known.get(text)
         if known is not None:
             return known
-        if self._last[0] != text:
-            self._last = (text, self._project(np.array([list(self.embed(text))], dtype=np.float64))[0])
-        return self._last[1]
+        # One model serves concurrent requests: read the one-entry cache once, never return another request's entry
+        last = self._last
+        if last[0] == text:
+            return last[1]
+        vec = self._project(np.array([list(self.embed(text))], dtype=np.float64))[0]
+        self._last = (text, vec)
+        return vec
 
 
 class _Features:
@@ -435,6 +445,8 @@ class WorldModelCache:
         self._entries: Dict[Tuple[str, str], Tuple[Any, WorkflowWorldModel]] = {}
         self._building: Dict[Tuple[str, str], threading.Thread] = {}
         self._vectors: Dict[Tuple[str, str], Tuple[float, ...]] = {}
+        # Bumped by forget(): a build that began before an erasure may hold the erased case, so it is not kept
+        self._generation: Dict[Tuple[str, str], int] = {}
         self._max = max_entries
         self._slots = threading.Semaphore(MAX_PARALLEL_REBUILDS)
 
@@ -456,8 +468,15 @@ class WorldModelCache:
         return cached
 
     def _build(self, key, stamp, store, tenant_id, workflow, pack, embed, encoder) -> WorkflowWorldModel:
+        with self._lock:
+            generation = self._generation.get(key, 0)
         model = WorkflowWorldModel(pack, store.trainable(tenant_id, workflow=workflow), self._cached_embed(embed, encoder), encoder)
         with self._lock:
+            if self._generation.get(key, 0) != generation:
+                # A case was erased while this was built from cases that may include it: answer this one request
+                # with it, keep nothing, and drop the vectors it may have cached (the erased message's among them)
+                self._vectors.clear()
+                return model
             if len(self._entries) >= self._max and key not in self._entries:
                 self._entries.pop(next(iter(self._entries)))
             self._entries[key] = (stamp, model)
@@ -502,6 +521,7 @@ class WorldModelCache:
         if running is not None:  # a rebuild that may still include the case: let it finish, then drop it
             running.join()
         with self._lock:
+            self._generation[key] = self._generation.get(key, 0) + 1
             self._entries.pop(key, None)
             for vector_key in [k for k in self._vectors if k[1] == text]:
                 self._vectors.pop(vector_key, None)

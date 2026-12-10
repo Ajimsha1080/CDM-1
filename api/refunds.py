@@ -52,6 +52,9 @@ class RefundOutcomeRequest(BaseModel):
     hours_to_resolve: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
 
 
+REFUND_WORKFLOW = "refund"
+
+
 def build_refund_router(
     authenticate: Callable[..., Dict[str, Any]],
     store: HumanDecisionStore,
@@ -75,7 +78,8 @@ def build_refund_router(
         return get_tenant_llm(tenant_id) if get_tenant_llm is not None else get_llm()
 
     def found(case: Optional[HumanCase]) -> HumanCase:
-        if case is None:
+        # Only refund cases: other workflows' cases are decided under /v1/workflows, against their own actions
+        if case is None or case.workflow != REFUND_WORKFLOW:
             raise HTTPException(status_code=404, detail="Case not found.")
         return case
 
@@ -91,7 +95,7 @@ def build_refund_router(
         assessment = apply_precedents(assessment, find_precedents(store, tenant["tenant_id"], "refund", req.text))
         case = store.create(
             tenant_id=tenant["tenant_id"],
-            workflow="refund",
+            workflow=REFUND_WORKFLOW,
             text=req.text,
             details={**req.details.model_dump(), "policy": policy.model_dump()},
             assessment=assessment.model_dump(mode="json"),
@@ -110,12 +114,12 @@ def build_refund_router(
         limit: int = Query(default=50, ge=1, le=200),
         tenant: Dict[str, Any] = Depends(authenticate),
     ):
-        return store.list(tenant["tenant_id"], status=status, limit=limit)
+        return store.list(tenant["tenant_id"], status=status, limit=limit, workflow=REFUND_WORKFLOW)
 
     @router.get("/stats")
     def case_stats(tenant: Dict[str, Any] = Depends(authenticate)):
         """How often people agree with the proposals."""
-        return store.stats(tenant["tenant_id"])
+        return store.stats(tenant["tenant_id"], REFUND_WORKFLOW)
 
     @router.get("/policy", response_model=RefundPolicy)
     def get_policy(tenant: Dict[str, Any] = Depends(authenticate)):
@@ -139,6 +143,7 @@ def build_refund_router(
         if req.action == RefundAction.HUMAN_REVIEW:
             raise HTTPException(status_code=422, detail="Choose a final action.")
         reviewer = f"{req.operator_id}@key:{tenant.get('key_id', 'unknown')}"
+        found(store.get(tenant["tenant_id"], case_id))
         try:
             reviewed = {name: answer.value for name, answer in req.facts.items()} if req.facts else None
             return store.decide(tenant["tenant_id"], case_id, req.action.value, reviewer, req.note, reviewed)
@@ -155,6 +160,7 @@ def build_refund_router(
         outcome = req.model_dump(exclude_none=True)
         if not outcome:
             raise HTTPException(status_code=422, detail="At least one outcome field is required.")
+        found(store.get(tenant["tenant_id"], case_id))
         try:
             return store.record_outcome(
                 tenant["tenant_id"], case_id, outcome, reporter=f"key:{tenant.get('key_id', 'unknown')}"

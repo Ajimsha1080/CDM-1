@@ -4,6 +4,9 @@ The built-in refund workflow keeps its own endpoints (/v1/refunds); its LLM chec
 also available here under the name 'refund'.
 """
 
+import hashlib
+import json
+import logging
 import os
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -12,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from cdm.learning.autonomy import autonomy
-from cdm.learning.case_memory import find_precedents, semantic_precedents_enabled
+from cdm.learning.case_memory import find_precedents, forget_case, semantic_precedents_enabled
 from cdm.learning.general_scorer import (
     HASHED_ENCODER, TEXT_ENCODER, AutoRetrainer, NotEnoughData, ScorerStore, hashed_words, shadow_stats, train,
 )
@@ -28,6 +31,17 @@ from cdm.world_model.workflow_model import WorldModelCache, plan_check, plan_for
 
 EXAMPLES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cdm", "workflows", "examples")
 REFUND = "refund"
+log = logging.getLogger(__name__)
+
+
+def llm_identity(llm: Any) -> Optional[str]:
+    """Which LLM this is: provider, model and address. A check measured one LLM; it says nothing about another."""
+    if llm is None:
+        return None
+    provider = getattr(llm, "provider", llm)
+    config = getattr(provider, "config", None)
+    address = getattr(provider, "api_base", None) or getattr(config, "api_base", None) or ""
+    return f"{type(provider).__name__}|{getattr(config, 'model_name', '')}|{address}"
 
 
 class CaseRequest(BaseModel):
@@ -132,7 +146,14 @@ def build_workflow_router(
 
     def policy_for(tenant_id: str, pack: WorkflowPack) -> Dict[str, Any]:
         saved = store.get_policy(tenant_id, pack.name) or {}
-        return pack.check_policy({k: v for k, v in saved.items() if k in pack.policy})
+        try:
+            return pack.check_policy({k: v for k, v in saved.items() if k in pack.policy})
+        except ValueError as e:
+            # Never fall back to defaults silently: that could quietly change a business limit
+            raise HTTPException(status_code=409, detail=(
+                f"The saved policy does not fit this workflow version: {e} "
+                f"Set the policy again (PUT /v1/workflows/{pack.name}/policy)."
+            ))
 
     def case_or_404(tenant_id: str, name: str, case_id: str) -> HumanCase:
         case = store.get(tenant_id, case_id)
@@ -157,20 +178,40 @@ def build_workflow_router(
         if scorers is None:
             return None
         found = encoders()
-        scorer, problem = scorers.load(tenant_id, name, found)
-        if scorer is None:
-            if problem and retrainer is not None:  # trained with an encoder no longer loaded: retrain with this one
-                retrainer.maybe_start(tenant_id, name, lambda: store.trainable(tenant_id, workflow=name), found)
-            return {"unavailable": problem} if problem else None
-        scores = scorer.score(text, assessment.model_dump(mode="json"), records, actions)
+        try:
+            scorer, problem = scorers.load(tenant_id, name, found)
+            if scorer is None:
+                if problem and retrainer is not None:  # trained with an encoder no longer loaded: retrain with this one
+                    retrainer.maybe_start(tenant_id, name, lambda: store.trainable(tenant_id, workflow=name), found)
+                return {"unavailable": problem} if problem else None
+            scores = scorer.score(text, assessment.model_dump(mode="json"), records, actions)
+        except Exception:
+            # The network only advises: whatever goes wrong with it (turned off or erased meanwhile, a broken
+            # stored network), the case is still assessed and queued for a person
+            log.exception("Shadow network could not score a case of %s", name)
+            return {"unavailable": "The network could not score this case."}
         top = max(scores, key=scores.get)
         return {
-            "model_version": scorers.latest(tenant_id, name)["version"], "scores": scores, "top_action": top,
+            "model_version": getattr(scorer, "version", None), "scores": scores, "top_action": top,
             "agrees_with_rules": top == assessment.action, "used_for_decision": False,
         }
 
     def questions_for(tenant_id: str, name: str) -> Dict[str, str]:
         return dict(FACT_QUESTIONS) if name == REFUND else pack_or_404(tenant_id, name)[1].questions
+
+    def measured_on(tenant_id: str, name: str, llm: Any) -> Dict[str, Optional[str]]:
+        """What an LLM check measured: this LLM (provider, model, address) on these questions, worded this way."""
+        questions = json.dumps(questions_for(tenant_id, name), sort_keys=True)
+        return {"llm": llm_identity(llm), "questions": hashlib.sha256(questions.encode("utf-8")).hexdigest()}
+
+    def current_llm_check(tenant_id: str, name: str) -> Optional[Dict[str, Any]]:
+        """The latest LLM check, only while it still describes the LLM in use and the workflow's questions: after
+        either changes, autonomy that needs the check waits for a new one."""
+        check = packs.latest_llm_check(tenant_id, name)
+        llm = get_llm(tenant_id)
+        if check is None or llm is None or check.get("measured_on") != measured_on(tenant_id, name, llm):
+            return None
+        return check
 
     # --- Packs -------------------------------------------------------------------------------------------------
 
@@ -195,6 +236,14 @@ def build_workflow_router(
             raise HTTPException(status_code=422, detail="The pack's name must match the address.")
         if name in RESERVED_PACK_NAMES or name == "examples":
             raise HTTPException(status_code=422, detail=f"'{name}' is the built-in refund workflow; choose another name.")
+        saved = store.get_policy(tenant["tenant_id"], name) or {}
+        try:
+            pack.check_policy({k: v for k, v in saved.items() if k in pack.policy})
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=(
+                f"Your saved policy does not fit this version: {e} Change the policy first "
+                f"(PUT /v1/workflows/{name}/policy) to values both versions accept, or keep the old limits in this version."
+            ))
         version = packs.save(tenant["tenant_id"], pack, f"key:{tenant.get('key_id', 'unknown')}")
         return {"name": name, "version": version}
 
@@ -248,7 +297,7 @@ def build_workflow_router(
         embed = get_embedder() if semantic_precedents_enabled() else None
         precedents = find_precedents(store, tenant_id, name, req.text, embed=embed)
         assessment = apply_precedents(assessment, precedents, pack.final_actions)
-        level = autonomy(store.stats(tenant_id, name), packs.latest_llm_check(tenant_id, name), get_llm(tenant_id) is not None)
+        level = autonomy(store.stats(tenant_id, name), current_llm_check(tenant_id, name), get_llm(tenant_id) is not None)
         assessment = assessment.model_copy(update={
             "expected_outcomes": expected_outcomes(store, tenant_id, name),
             "autonomy_level": level["level"],
@@ -403,6 +452,7 @@ def build_workflow_router(
             return {"case": case, "already_erased": True}
         erased = store.erase(tenant_id, case_id, f"key:{tenant.get('key_id', 'unknown')}")
         world_models.forget(tenant_id, name, case.text)
+        forget_case(tenant_id, case_id)
         networks = None
         if retrainer is not None:
             networks = retrainer.after_erasure(tenant_id, name, lambda: store.trainable(tenant_id, workflow=name), encoders())
@@ -458,6 +508,7 @@ def build_workflow_router(
         started = time.perf_counter()
         result = check_llm(extract, list(questions), examples)
         result["seconds"] = round(time.perf_counter() - started, 1)
+        result["measured_on"] = measured_on(tenant_id, name, llm)
         packs.save_llm_check(tenant_id, name, result)
         return result
 
@@ -466,7 +517,7 @@ def build_workflow_router(
         """How much this workflow has earned: shadow, suggest or auto-eligible, and what the next level needs."""
         tenant_id = tenant["tenant_id"]
         questions_for(tenant_id, name)
-        return autonomy(store.stats(tenant_id, name), packs.latest_llm_check(tenant_id, name), get_llm(tenant_id) is not None)
+        return autonomy(store.stats(tenant_id, name), current_llm_check(tenant_id, name), get_llm(tenant_id) is not None)
 
     # --- The general neural network: trained per workflow, shadow only ------------------------------------------
 

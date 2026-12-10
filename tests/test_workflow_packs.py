@@ -401,3 +401,28 @@ def test_decisions_from_any_workflow_export_as_training_examples(client):
     assert example.structured_features == {"balance": 1200.0, "days_overdue": 20.0, "plans_last_year": 0.0}
     assert example.outcome_label.observed_outcome_binary == 0  # reopened counts against it
     assert example.label_provenance.synthetic is False
+
+
+def test_an_llm_check_counts_only_for_the_llm_and_questions_it_measured(client):
+    from types import SimpleNamespace
+
+    _put(client)
+    checked = _good_llm()
+    checked.config = SimpleNamespace(model_name="checked-model", api_base="https://llm.example.com/v1")
+    client.llms["a"] = checked
+    assert client.post("/v1/workflows/loan_hardship/llm-check", json={"examples": LABELLED}).json()["passed"] is True
+    evidence = lambda: client.get("/v1/workflows/loan_hardship/autonomy").json()["evidence"]  # noqa: E731
+    assert evidence()["llm_check_passed"] is True
+
+    other = _good_llm()  # another model, never checked
+    other.config = SimpleNamespace(model_name="weaker-model", api_base="https://llm.example.com/v1")
+    client.llms["a"] = other
+    assert evidence()["llm_check_passed"] is None
+    client.llms["a"] = checked
+    assert evidence()["llm_check_passed"] is True
+
+    reworded = _raw()
+    reworded["questions"]["hardship_stated"] = "Does the customer say anything at all about money?"
+    assert client.put("/v1/workflows/loan_hardship", json=reworded).status_code == 200
+    assert evidence()["llm_check_passed"] is None
+    assert _case(client).json()["assessment"]["autonomy_level"] == 0

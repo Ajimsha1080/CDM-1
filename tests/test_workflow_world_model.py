@@ -433,3 +433,84 @@ def test_a_small_workflow_or_a_changed_pack_relearns_at_once(store, monkeypatch)
     changed = cache.get(store, "a", "loan_hardship", 2, LOAN)  # a new pack version: never answered by the old model
     assert changed is not latest and changed.decided_cases == latest.decided_cases + 1
     assert cache.rebuilding("a", "loan_hardship") is False
+
+
+# --- Found in review: repeated messages, concurrent requests, an erasure during a build -------------------------
+
+def test_many_copies_of_one_message_do_not_stop_the_world_model(store):
+    _history(store)  # 60 cases, all with the same message
+    model = WorkflowWorldModel(LOAN, store.trainable("a", workflow="loan_hardship"), embed=_meaning, encoder="text-encoder:stand-in")
+    assert model.report()["reads_text"] is None  # one distinct message says nothing about any case
+    records = {"balance": 1200.0, "days_overdue": 20, "plans_last_year": 0}
+    assert model.imagine(_facts("yes"), records, "I lost my job.")["actions"][PLAN]
+    assert model.familiarity(_facts("yes"), records, "I lost my job.") is not None
+
+
+def test_a_message_never_gets_another_requests_meaning():
+    from cdm.world_model.workflow_model import _TextMeaning
+
+    texts = [f"message {i} " + ("I lost my job" if i % 2 else "pay later") for i in range(30)]
+    meaning = _TextMeaning(_meaning, texts)
+    expected = {t: meaning._project([_meaning(t)])[0] for t in ("my own words", "someone else's words")}
+
+    class Interleaved(_TextMeaning):
+        """Another request writes the shared one-entry cache right after this one did, as a thread switch would."""
+
+        armed = True
+
+        @property
+        def _last(self):
+            return self.__dict__["_slot"]
+
+        @_last.setter
+        def _last(self, value):
+            self.__dict__["_slot"] = value
+            if Interleaved.armed and value[0] == "my own words":
+                Interleaved.armed = False
+                self("someone else's words")
+
+    meaning.__dict__["_slot"] = meaning.__dict__.pop("_last")
+    meaning.__class__ = Interleaved
+    assert meaning("my own words") == expected["my own words"]
+    assert meaning("someone else's words") == expected["someone else's words"]
+
+
+def test_a_model_built_while_a_case_was_erased_is_not_kept(store):
+    import cdm.world_model.workflow_model as wm
+
+    _history(store)
+    cache = wm.WorldModelCache()
+
+    class ErasedMidBuild:
+        """Reads the cases for a build, then the case is erased before the build is stored."""
+
+        def __getattr__(self, name):
+            return getattr(store, name)
+
+        def trainable(self, *args, **kwargs):
+            cases = store.trainable(*args, **kwargs)
+            cache.forget("a", "loan_hardship", cases[0].text)
+            return cases
+
+    cache.get(ErasedMidBuild(), "a", "loan_hardship", 1, LOAN)
+    assert ("a", "loan_hardship") not in cache._entries
+    rebuilt = cache.get(store, "a", "loan_hardship", 1, LOAN)
+    assert cache._entries[("a", "loan_hardship")][1] is rebuilt
+
+
+def test_a_new_version_that_does_not_fit_the_saved_policy_is_refused_and_never_breaks_cases(client):
+    from cdm.workflows.packs import WorkflowPack
+
+    assert client.put("/v1/workflows/loan_hardship/policy", json={"max_plan_balance": 4000}).status_code == 200
+    stricter = json.loads(LOAN.model_dump_json(by_alias=True, exclude_none=True))
+    stricter["policy"]["max_plan_balance"].update({"maximum": 100, "default": 50})
+    refused = client.put("/v1/workflows/loan_hardship", json=stricter)
+    assert refused.status_code == 422 and "max_plan_balance" in refused.json()["detail"]
+    assert _new_case(client)["status"] == "pending"
+
+    # A database where such a version was saved before this check existed: a clear answer, not a server error
+    PackStore(client.store.db_path).save("a", WorkflowPack.model_validate(stricter), "key:old")
+    stuck = client.post("/v1/workflows/loan_hardship/cases", json={"text": "I lost my job.", "records": {"balance": 1200.0, "days_overdue": 20, "plans_last_year": 0}})
+    assert stuck.status_code == 409 and "Set the policy again" in stuck.json()["detail"]
+    assert client.put("/v1/workflows/loan_hardship/policy", json={"max_plan_balance": 50}).status_code == 200
+    assert _new_case(client)["status"] == "pending"

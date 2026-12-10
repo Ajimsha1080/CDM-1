@@ -132,3 +132,53 @@ def test_key_id_rotation_verification(monkeypatch):
 
         ok, issues = mgr.verify_run("run_rot")
         assert ok is True, f"Expected rotated chain to verify, got: {issues}"
+
+
+def _step(mgr, run_id, step):
+    return mgr.record_step(
+        run_id=run_id, step_number=step, tenant_id="tenant_audit",
+        proposed_action={"tool": "read_file", "arguments": {"path": f"f{step}.txt"}},
+        gate_decision={"decision": "allow", "risk_score": 0.1},
+        execution_result={"success": True, "output": f"ok_{step}"},
+    )
+
+
+def test_a_failed_audit_write_leaves_the_signed_trail_verifiable(tmp_path, monkeypatch):
+    import pytest
+
+    mgr = AuditTrailManager(audit_dir=str(tmp_path))
+    _step(mgr, "run_ok", 1)
+
+    # The run's file cannot be written, after its index entry was appended (a full disk, a permission problem)
+    real_run_file = mgr._get_run_file
+    monkeypatch.setattr(mgr, "_get_run_file", lambda run_id: str(tmp_path) if run_id == "run_fails" else real_run_file(run_id))
+    with pytest.raises(OSError):
+        _step(mgr, "run_fails", 1)
+    monkeypatch.setattr(mgr, "_get_run_file", real_run_file)
+    assert mgr.verify_run_index()[0] is True and mgr.verify_all_runs()[0] is True
+
+    # Both files written, then the database refuses the commit's last statement
+    real_conn = mgr._get_head_conn
+
+    class Refusing:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def execute(self, sql, *args):
+            if "INSERT INTO audit_run_heads" in sql:
+                raise OSError("disk I/O error")
+            return self.conn.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+    monkeypatch.setattr(mgr, "_get_head_conn", lambda: Refusing(real_conn()))
+    with pytest.raises(OSError):
+        _step(mgr, "run_fails", 1)
+    monkeypatch.setattr(mgr, "_get_head_conn", real_conn)
+    assert mgr.verify_run_index()[0] is True and mgr.verify_all_runs()[0] is True
+
+    # Once the problem is gone, the same run is recorded normally and everything still verifies
+    _step(mgr, "run_fails", 1)
+    _step(mgr, "run_fails", 2)
+    assert mgr.verify_run_index()[0] is True and mgr.verify_all_runs()[0] is True

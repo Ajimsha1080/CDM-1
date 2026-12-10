@@ -291,7 +291,7 @@ def _fake_train(evaluation_extra, gate=None, seen=None):
     """Stands in for train(): a real small network, with the measurement the test needs."""
     real = train  # the real training, imported at the top of this file
 
-    def fake(cases, encode, encoder_name, seed=0, previous=None, previous_saw=0):
+    def fake(cases, encode, encoder_name, seed=0, previous=None, previous_through=None):
         if seen is not None:
             seen["now"] += 1
             seen["most"] = max(seen["most"], seen["now"])
@@ -470,3 +470,61 @@ def test_erased_words_are_gone_from_the_database_files_themselves(auto):
         assert any(b"Zebedee Quarrington-Smythe, case 1," in open(f, "rb").read() for f in files)  # the others stay
     finally:
         held.close()
+
+
+def test_erasing_a_case_drops_its_message_from_the_precedent_memory(client, monkeypatch):
+    from cdm.learning import case_memory
+
+    monkeypatch.setenv("CDM_SEMANTIC_PRECEDENTS", "1")
+    monkeypatch.setattr(case_memory, "_EMBEDDINGS", {})
+    client.embed["fn"] = lambda text: hashed_words(text, 64)
+    _decided(client, _texts(6))
+    client.post("/v1/workflows/loan_hardship/cases", json={"text": "I lost my job last month, please give me more time", "records": FULL})
+    remembered = {k.split(":", 1)[1] for k in case_memory._EMBEDDINGS}
+    erased = next(c for c in client.store.list("a", status="decided", workflow="loan_hardship") if c.case_id in remembered)
+    assert client.post(f"/v1/workflows/loan_hardship/cases/{erased.case_id}/erase").status_code == 200
+    assert f"a:{erased.case_id}" not in case_memory._EMBEDDINGS
+
+
+def test_nothing_going_wrong_with_the_network_stops_a_case_being_queued(client, monkeypatch):
+    from cdm.learning.general_scorer import GeneralScorer
+
+    _decided(client, _texts(40))
+    assert client.post("/v1/workflows/loan_hardship/neural/train").status_code == 200
+    body = {"text": "I lost my job last month, please give me more time", "records": FULL, "facts": YES}
+    # Turned off, or its weights wiped by an erasure, between loading the network and reading its version
+    monkeypatch.setattr(client.scorers, "latest", lambda *a, **k: None)
+    case = client.post("/v1/workflows/loan_hardship/cases", json=body)
+    assert case.status_code == 200 and case.json()["assessment"]["neural_shadow"]["model_version"] == 1
+
+    def broken(*args, **kwargs):
+        raise ValueError("stored network does not fit the encoder")
+
+    monkeypatch.setattr(GeneralScorer, "score", broken)
+    case = client.post("/v1/workflows/loan_hardship/cases", json=body)
+    assert case.status_code == 200
+    assert case.json()["assessment"]["neural_shadow"] == {"unavailable": "The network could not score this case."}
+    assert case.json()["status"] == "pending" and case.json()["proposed_action"] == "offer_payment_plan"
+
+
+def test_imported_history_never_counts_as_unseen_when_a_retraining_is_compared(client):
+    import time
+
+    from cdm.learning.general_scorer import AutoRetrainer
+
+    _decided(client, _texts(60))  # live decisions: the network in use learns from these
+    assert client.post("/v1/workflows/loan_hardship/neural/train").status_code == 200
+    in_use = client.scorers.latest("a", "loan_hardship")
+    assert in_use["evaluation"]["trained_through"] > 0
+    past = time.time() - 86400 * 400
+    history = [{"text": t, "records": FULL, "action": a, "operator_id": "sam", "decided_at": past + 3600 * i,
+                "training_allowed": True} for i, (t, a) in enumerate(_texts(200, seed=3))]
+    assert client.post("/v1/workflows/loan_hardship/cases/import", json={"cases": history}).status_code == 200
+    _decided(client, _texts(5, seed=9))  # the only decisions the network in use never saw
+
+    cases = client.store.trainable("a", workflow="loan_hardship")
+    previous, _ = client.scorers.load("a", "loan_hardship", {HASHED_ENCODER: hashed_words})
+    through = AutoRetrainer._trained_through(in_use, cases)
+    _, evaluation = train(cases, hashed_words, HASHED_ENCODER, previous=previous, previous_through=through)
+    assert evaluation["tested_on"] > 5  # the newest cases tested include live ones the network in use learned from
+    assert evaluation["against_previous"]["cases"] == 5

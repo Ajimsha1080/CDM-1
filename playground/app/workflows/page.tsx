@@ -2,7 +2,8 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, RefreshCw } from "lucide-react";
-import { Autonomy, cdmApi, FactAnswer, RefundCase, TenantLLMStatus, WorkflowSummary } from "../../lib/cdm-api";
+import { Autonomy, CaseOutcome, cdmApi, FactAnswer, RefundCase, TenantLLMStatus, WorkflowSummary } from "../../lib/cdm-api";
+import { WorkflowLearning } from "../../components/WorkflowLearning";
 
 const LEVEL_LABELS: Record<string, string> = {
   shadow: "Shadow: proposals recorded, people decide",
@@ -14,6 +15,10 @@ const field = "w-full text-xs px-3 py-2 rounded-lg luxury-input text-[#1C1917]";
 const button = "px-3 py-2 rounded-lg text-xs font-semibold disabled:opacity-50";
 type Pack = { name?: string; questions?: Record<string, string> } & Record<string, unknown>;
 const messageOf = (err: unknown, fallback: string) => (err instanceof Error && err.message) || fallback;
+const YES_NO = ["", "yes", "no"] as const;
+const asBool = (v: string) => (v === "" ? undefined : v === "yes");
+const fromBool = (v?: boolean) => (v == null ? "" : v ? "yes" : "no");
+const when = (t?: number | null) => (t ? new Date(t * 1000).toLocaleString() : "");
 
 const percent = (p?: number) => (p == null ? "" : `${Math.round(p * 100)}%`);
 
@@ -80,9 +85,14 @@ export default function WorkflowsPage() {
   const [cases, setCases] = useState<RefundCase[]>([]);
   const [caseText, setCaseText] = useState("");
   const [caseRecords, setCaseRecords] = useState("{}");
+  const [allowLearning, setAllowLearning] = useState(false);
   const [openCase, setOpenCase] = useState<string | null>(null);
   const [reviewed, setReviewed] = useState<Record<string, FactAnswer>>({});
   const [operator, setOperator] = useState("");
+  const [view, setView] = useState<"pending" | "decided">("pending");
+  const [decided, setDecided] = useState<RefundCase[]>([]);
+  const [outcome, setOutcome] = useState<Record<string, string>>({});
+  const [learned, setLearned] = useState(0);
 
   const load = useCallback(async () => {
     try {
@@ -100,10 +110,14 @@ export default function WorkflowsPage() {
   }, []);
 
   const loadCases = useCallback(async (name: string) => {
-    const [wf, pending] = await Promise.all([cdmApi.getWorkflow(name), cdmApi.listWorkflowCases(name, "pending")]);
+    const [wf, pending, done] = await Promise.all([
+      cdmApi.getWorkflow(name), cdmApi.listWorkflowCases(name, "pending"), cdmApi.listWorkflowCases(name, "decided"),
+    ]);
     setEditor(JSON.stringify(wf.pack, null, 2));
     setQuestions(wf.pack.questions || {});
     setCases(pending);
+    setDecided(done);
+    setLearned((n) => n + 1);
   }, []);
 
   useEffect(() => {
@@ -117,10 +131,19 @@ export default function WorkflowsPage() {
   };
 
   const open = cases.find((c) => c.case_id === openCase) || null;
+  const openDecided = decided.find((c) => c.case_id === openCase) || null;
   // Each review starts from the system's answers; the reviewer confirms or corrects them
   const openReview = (c: RefundCase, qs: Record<string, string> = questions) => {
     setOpenCase(c.case_id);
-    setReviewed(Object.fromEntries(Object.keys(qs).map((q) => [q, c.assessment.facts[q]?.answer || "unknown"])));
+    setReviewed(Object.fromEntries(Object.keys(qs).map((q) => [q, c.assessment.facts?.[q]?.answer || "unknown"])));
+  };
+  const openDone = (c: RefundCase) => {
+    setOpenCase(c.case_id);
+    const o = c.outcome || {};
+    setOutcome({
+      resolved: fromBool(o.resolved), reopened: fromBool(o.reopened), success: fromBool(o.success),
+      hours_to_resolve: o.hours_to_resolve == null ? "" : String(o.hours_to_resolve),
+    });
   };
 
   // Approver actions: the key is cleared after every use, even when the request fails
@@ -176,13 +199,51 @@ export default function WorkflowsPage() {
       return `Decided: ${action}.`;
     });
 
+  const saveOutcome = asApprover(async (key) => {
+    if (!openDecided || !selected) return;
+    const body: CaseOutcome = {
+      resolved: asBool(outcome.resolved || ""), reopened: asBool(outcome.reopened || ""), success: asBool(outcome.success || ""),
+    };
+    if ((outcome.hours_to_resolve || "").trim()) {
+      const hours = Number(outcome.hours_to_resolve);
+      if (!Number.isFinite(hours) || hours < 0) throw new Error("Hours to resolve must be a number, 0 or more.");
+      body.hours_to_resolve = hours;
+    }
+    const filled = Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined)) as CaseOutcome;
+    if (Object.keys(filled).length === 0) throw new Error("Choose at least one outcome.");
+    await cdmApi.recordWorkflowOutcome(selected, openDecided.case_id, filled, key);
+    return "Outcome recorded. The world model learns from it.";
+  });
+  // Asks first, so cancelling keeps the approver key typed in
+  const erase = (caseId: string) => () => {
+    if (!window.confirm("Erase this case's message and personal details? The decision record stays for audit. This cannot be undone.")) return;
+    return asApprover(async (key) => {
+      if (!selected) return;
+      const r = await cdmApi.eraseWorkflowCase(selected, caseId, key);
+      setOpenCase(null);
+      return r.already_erased ? "This case was already erased." : "Case erased. Nothing learns from it any more.";
+    })();
+  };
+  const trainNetwork = asApprover(async (key) => {
+    if (!selected) return;
+    const r = await cdmApi.trainNetwork(selected, key);
+    return `Network version ${r.version} trained. It advises only; the rules and a person decide.`;
+  });
+  const turnOffNetwork = asApprover(async (key) => {
+    if (!selected) return;
+    await cdmApi.turnOffNetwork(selected, key);
+    return "Network turned off. It will not retrain itself until someone trains it again.";
+  });
+
   const submitCase = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected) return;
     setBusy(true);
     setError(null);
     try {
-      const created = await cdmApi.createWorkflowCase(selected, { text: caseText.trim(), records: JSON.parse(caseRecords || "{}") });
+      const created = await cdmApi.createWorkflowCase(selected, {
+        text: caseText.trim(), records: JSON.parse(caseRecords || "{}"), training_allowed: allowLearning,
+      });
       setCaseText("");
       await loadCases(selected);
       openReview(created);
@@ -219,7 +280,7 @@ export default function WorkflowsPage() {
       )}
 
       <label className="block luxury-card p-3 rounded-xl space-y-1">
-        <span>Approver key, needed to change settings or decide cases. Used once, never stored.</span>
+        <span>Approver key, needed to change settings, decide or erase cases, and train the network (a reporter key may record outcomes). Used once, never stored.</span>
         <input type="password" autoComplete="off" value={approverKey} onChange={(e) => setApproverKey(e.target.value)} className={field} />
       </label>
 
@@ -292,32 +353,88 @@ export default function WorkflowsPage() {
               <textarea required rows={3} maxLength={8192} value={caseText} onChange={(e) => setCaseText(e.target.value)} className={field} /></label>
             <label className="space-y-1"><span>Records from your systems (JSON)</span>
               <textarea rows={3} value={caseRecords} onChange={(e) => setCaseRecords(e.target.value)} className={`${field} font-mono`} /></label>
+            <label className="flex items-center gap-2 md:col-span-2">
+              <input type="checkbox" checked={allowLearning} onChange={(e) => setAllowLearning(e.target.checked)} />
+              <span>Allow CDM to learn from this case once it is decided (only with the sender&apos;s permission; off by default)</span>
+            </label>
             <button type="submit" disabled={busy} className={`${button} bg-[#1C1917] text-white w-fit`}>{busy ? "Assessing…" : "Assess"}</button>
           </form>
           <div className="grid lg:grid-cols-12 gap-4">
-            <ul className="lg:col-span-4 space-y-2">
-              {cases.length === 0 && <li className="text-[#78716C]">No cases waiting.</li>}
-              {cases.map((c) => (
-                <li key={c.case_id}>
-                  <button type="button" onClick={() => openReview(c)}
-                    className={`w-full text-left p-2 rounded-lg border ${openCase === c.case_id ? "border-[#1C1917]" : "border-[#E8E5DC]"} bg-white`}>
-                    <div className="font-semibold">{c.proposed_action}</div>
-                    <div className="truncate text-[#78716C]">{c.text}</div>
+            <div className="lg:col-span-4 space-y-2">
+              <div className="flex gap-2" role="tablist">
+                {(["pending", "decided"] as const).map((v) => (
+                  <button key={v} type="button" role="tab" aria-selected={view === v} onClick={() => { setView(v); setOpenCase(null); }}
+                    className={`${button} ${view === v ? "bg-[#1C1917] text-white" : "border border-[#E8E5DC] bg-white"}`}>
+                    {v === "pending" ? `Waiting (${cases.length})` : `Decided (${decided.length})`}
                   </button>
-                </li>
-              ))}
-            </ul>
-            {open && (
+                ))}
+              </div>
+              <ul className="space-y-2">
+                {view === "pending" && cases.length === 0 && <li className="text-[#78716C]">No cases waiting.</li>}
+                {view === "decided" && decided.length === 0 && <li className="text-[#78716C]">No decided cases yet.</li>}
+                {(view === "pending" ? cases : decided).map((c) => (
+                  <li key={c.case_id}>
+                    <button type="button" onClick={() => (view === "pending" ? openReview(c) : openDone(c))}
+                      className={`w-full text-left p-2 rounded-lg border ${openCase === c.case_id ? "border-[#1C1917]" : "border-[#E8E5DC]"} bg-white`}>
+                      <div className="font-semibold">
+                        {view === "pending" ? c.proposed_action : c.human_action}
+                        {view === "decided" && !c.outcome && !c.erased_at && <span className="ml-2 font-normal text-[#92400E]">needs outcome</span>}
+                      </div>
+                      <div className="truncate text-[#78716C]">{c.erased_at ? "(erased)" : c.text}</div>
+                      {view === "decided" && !c.erased_at && !c.training_allowed && <div className="text-[#78716C]">not used for learning</div>}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            {view === "decided" && openDecided && (
               <div className="lg:col-span-8 space-y-3">
-                {open.assessment.injection_signals.length > 0 && (
+                {openDecided.erased_at ? (
+                  <p className="p-2 rounded-lg border border-[#E8E5DC] bg-[#FAFAF9]">
+                    Erased {when(openDecided.erased_at)} by {openDecided.erased_by}. The message and personal details are gone; the decision record below stays for audit.
+                  </p>
+                ) : (
+                  <p className="whitespace-pre-wrap">{openDecided.text}</p>
+                )}
+                <p>
+                  <b>Decided:</b> {openDecided.human_action} by {openDecided.reviewer} {when(openDecided.decided_at)}.
+                  {" "}The rules had proposed {openDecided.proposed_action}{openDecided.proposed_action === openDecided.human_action ? " (same)." : "."}
+                </p>
+                <div className="space-y-2">
+                  <b>What happened afterwards</b>
+                  <div className="grid sm:grid-cols-4 gap-2">
+                    {(["resolved", "reopened", "success"] as const).map((k) => (
+                      <label key={k} className="space-y-1"><span>{k[0].toUpperCase() + k.slice(1)}</span>
+                        <select value={outcome[k] || ""} onChange={(e) => setOutcome({ ...outcome, [k]: e.target.value })} className={field}>
+                          {YES_NO.map((v) => <option key={v} value={v}>{v || "not known"}</option>)}
+                        </select>
+                      </label>
+                    ))}
+                    <label className="space-y-1"><span>Hours to resolve</span>
+                      <input inputMode="decimal" value={outcome.hours_to_resolve || ""} onChange={(e) => setOutcome({ ...outcome, hours_to_resolve: e.target.value })} className={field} />
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" disabled={busy || !approverKey.trim()} onClick={saveOutcome} className={`${button} bg-[#1C1917] text-white`}>Record outcome</button>
+                    {!openDecided.erased_at && (
+                      <button type="button" disabled={busy || !approverKey.trim()} onClick={erase(openDecided.case_id)} className={`${button} border border-[#FECDD3] bg-white text-[#9F1239]`}>Erase case…</button>
+                    )}
+                  </div>
+                  <p className="text-[#78716C]">Outcomes teach the world model what tends to follow each action. Recording again replaces the outcome.</p>
+                </div>
+              </div>
+            )}
+            {view === "pending" && open && (
+              <div className="lg:col-span-8 space-y-3">
+                {(open.assessment.injection_signals || []).length > 0 && (
                   <div className="p-2 rounded-lg bg-[#FFF1F2] text-[#9F1239]">Possible manipulation: {open.assessment.injection_signals.join(", ")}. Check against your own records.</div>
                 )}
                 <p className="whitespace-pre-wrap">{open.text}</p>
-                <p><b>Proposal:</b> {open.proposed_action}. {open.assessment.reasons.join(" ")}</p>
+                <p><b>Proposal:</b> {open.proposed_action}. {(open.assessment.reasons || []).join(" ")}</p>
                 <div className="space-y-1">
                   {Object.entries(questions).map(([q, label]) => (
                     <div key={q} className="flex flex-wrap items-center gap-2">
-                      <span className="flex-1">{label} <span className="text-[#78716C]">({open.assessment.facts[q]?.source || "none"}{open.assessment.facts[q]?.evidence ? `: “${open.assessment.facts[q].evidence}”` : ""})</span></span>
+                      <span className="flex-1">{label} <span className="text-[#78716C]">({open.assessment.facts?.[q]?.source || "none"}{open.assessment.facts?.[q]?.evidence ? `: “${open.assessment.facts[q].evidence}”` : ""})</span></span>
                       <select value={reviewed[q] || "unknown"} onChange={(e) => setReviewed({ ...reviewed, [q]: e.target.value as FactAnswer })} className="luxury-input rounded px-2 py-1">
                         {ANSWERS.map((a) => <option key={a} value={a}>{a}</option>)}
                       </select>
@@ -343,11 +460,19 @@ export default function WorkflowsPage() {
                     </button>
                   ))}
                 </div>
-                <p className="text-[#78716C]">Decisions cannot be changed afterwards.</p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <p className="text-[#78716C]">Decisions cannot be changed afterwards.</p>
+                  <button type="button" disabled={busy || !approverKey.trim()} onClick={erase(open.case_id)} className={`${button} border border-[#FECDD3] bg-white text-[#9F1239]`}>Erase case…</button>
+                </div>
               </div>
             )}
           </div>
         </section>
+      )}
+
+      {selected && (
+        <WorkflowLearning name={selected} refresh={learned} busy={busy} canAct={!!approverKey.trim()}
+          onTrain={trainNetwork} onTurnOff={turnOffNetwork} />
       )}
     </div>
   );

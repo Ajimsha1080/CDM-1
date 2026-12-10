@@ -33,7 +33,7 @@ export function Header() {
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await fetch("http://127.0.0.1:8000/v1/models", {
+      const res = await fetch(`${cdmApi.getBaseUrl()}/v1/models`, {
         headers: { Authorization: `Bearer ${keyInput.trim()}` },
       });
       if (res.ok) {
@@ -86,7 +86,7 @@ export function Header() {
         >
           <Key className="w-3.5 h-3.5 text-[#78716C]" strokeWidth={1.75} />
           <span className="hidden sm:inline text-[#78716C] font-sans">Token:</span>
-          <span className="font-medium text-[#1C1917]">{apiKey ? `${apiKey.slice(0, 10)}...` : "Dev Key"}</span>
+          <span className="font-medium text-[#1C1917]">{apiKey ? `${apiKey.slice(0, 10)}...` : "Sign in with your API key"}</span>
         </button>
       </div>
 

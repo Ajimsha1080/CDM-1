@@ -313,6 +313,64 @@ export interface RefundCase {
   note?: string | null;
   reviewed_facts?: Record<string, FactAnswer> | null;
   created_at: number;
+  decided_at?: number | null;
+  outcome?: CaseOutcome | null;
+  erased_at?: number | null;
+  erased_by?: string | null;
+  training_allowed?: boolean;
+}
+
+export interface CaseOutcome {
+  resolved?: boolean;
+  reopened?: boolean;
+  success?: boolean;
+  hours_to_resolve?: number;
+}
+
+export interface NetworkStatus {
+  network: {
+    version: number;
+    encoder: string;
+    set_by: string;
+    set_at: number;
+    evaluation: {
+      network_agreement?: number;
+      rules_agreement?: number;
+      tested_on?: number;
+      final_model_trained_on?: number;
+      retrained_because?: string;
+      against_previous?: { cases: number; new_agreement: number; previous_agreement: number };
+    };
+  } | null;
+  mode: string;
+  shadow: { scored_and_decided: number; network_agreement: number | null; rules_agreement: number | null };
+  auto_retrain: {
+    retrains: string;
+    training_now: boolean;
+    last: { version?: number; kept?: string; dropped?: string; error?: string; reason?: string; at?: number } | null;
+  } | null;
+}
+
+export interface WorldModelReport {
+  outcomes: Record<string, {
+    cases: number;
+    used: "this_case" | "action_average";
+    case_model?: "linear" | "neural";
+    reason?: string;
+    test_cases?: number;
+    model_error?: number;
+    average_error?: number;
+    error_measure?: string;
+    neural?: { tried: boolean; used?: boolean; reason?: string };
+  }>;
+  familiarity: { compared_with: number; usual_limit: number | null; reason?: string };
+  reads_text: string | null;
+  rebuilding: boolean;
+  goal: { description?: string; weights: Record<string, number> } | null;
+  plan_check: {
+    followed: { cases: number; mean_goal_met: number | null };
+    not_followed: { cases: number; mean_goal_met: number | null };
+  } | null;
 }
 
 export type FactAnswer = "yes" | "no" | "unknown";
@@ -820,8 +878,34 @@ class CDMApiClient {
     return this.request<RefundCase[]>(`/v1/workflows/${encodeURIComponent(name)}/cases?limit=100&status=${status}`);
   }
 
-  public async createWorkflowCase(name: string, body: { text: string; records: Record<string, unknown> }): Promise<RefundCase> {
+  public async createWorkflowCase(name: string, body: { text: string; records: Record<string, unknown>; training_allowed?: boolean }): Promise<RefundCase> {
     return this.request<RefundCase>(`/v1/workflows/${encodeURIComponent(name)}/cases`, { method: "POST", body: JSON.stringify(body) });
+  }
+
+  public async recordWorkflowOutcome(name: string, caseId: string, outcome: CaseOutcome, key: string): Promise<RefundCase> {
+    return this.asApprover<RefundCase>(
+      `/v1/workflows/${encodeURIComponent(name)}/cases/${encodeURIComponent(caseId)}/outcome`, "POST", key, outcome
+    );
+  }
+
+  public async eraseWorkflowCase(name: string, caseId: string, approverKey: string): Promise<{ already_erased: boolean; file_compacted?: boolean }> {
+    return this.asApprover(`/v1/workflows/${encodeURIComponent(name)}/cases/${encodeURIComponent(caseId)}/erase`, "POST", approverKey);
+  }
+
+  public async getNetworkStatus(name: string): Promise<NetworkStatus> {
+    return this.request<NetworkStatus>(`/v1/workflows/${encodeURIComponent(name)}/neural`);
+  }
+
+  public async trainNetwork(name: string, approverKey: string): Promise<{ version: number; evaluation: Record<string, number> }> {
+    return this.asApprover(`/v1/workflows/${encodeURIComponent(name)}/neural/train`, "POST", approverKey);
+  }
+
+  public async turnOffNetwork(name: string, approverKey: string): Promise<unknown> {
+    return this.asApprover(`/v1/workflows/${encodeURIComponent(name)}/neural`, "DELETE", approverKey);
+  }
+
+  public async getWorldModel(name: string): Promise<WorldModelReport> {
+    return this.request<WorldModelReport>(`/v1/workflows/${encodeURIComponent(name)}/world-model`);
   }
 
   public async decideWorkflowCase(

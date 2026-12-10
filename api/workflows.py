@@ -21,6 +21,7 @@ from cdm.learning.general_scorer import (
 )
 from cdm.learning.human_decisions import AlreadyDecided, HumanCase, HumanDecisionStore
 from cdm.learning.outcomes import expected_outcomes
+from cdm.learning.pilot_report import build_report
 from cdm.workflows.llm_check import MAX_EXAMPLES, check_llm
 from cdm.workflows.pack_store import PackStore
 from cdm.workflows.packs import (
@@ -72,6 +73,7 @@ class OutcomeRequest(BaseModel):
 
 
 MAX_IMPORT = 200
+REPORT_MAX_CASES = 50000
 MAX_IMPORT_WITH_LLM = 20
 
 
@@ -561,6 +563,36 @@ def build_workflow_router(
             "goal": pack.goal.model_dump() if pack.goal else None,
             "plan_check": plan_check(pack.goal, store.trainable(tenant_id, workflow=name)),
             "used_for_decision": False,
+        }
+
+    @router.get("/{name}/report")
+    def pilot_report(
+        name: str = WorkflowName,
+        weeks: Optional[int] = Query(default=None, ge=1, le=520, description="Only cases from the last so many weeks"),
+        tenant: Dict[str, Any] = Depends(authenticate),
+    ):
+        """How CDM did on this workflow's live cases: the rules against your reviewers, the shadow network next to
+        the rules on the same cases, the AI's answers against your reviewers', whether the world model's predictions
+        came true, unfamiliar cases, waiting time, and week by week. Computed from the stored cases each time."""
+        tenant_id = tenant["tenant_id"]
+        version, pack = pack_or_404(tenant_id, name)
+        cases = store.list(tenant_id, limit=REPORT_MAX_CASES, workflow=name)
+        report = build_report(cases, weeks=weeks)
+        live = [c for c in cases if c.status == "decided" and not c.assessment.get("imported")]
+        in_use = scorers.latest(tenant_id, name) if scorers is not None else None
+        level = autonomy(store.stats(tenant_id, name), current_llm_check(tenant_id, name), get_llm(tenant_id) is not None)
+        return {
+            "workflow": name,
+            "version": version,
+            **report,
+            "cases_read": len(cases),
+            "truncated": len(cases) >= REPORT_MAX_CASES,
+            "goal": pack.goal.model_dump() if pack.goal else None,
+            "plan_check": plan_check(pack.goal, live),
+            "network_in_use": None if in_use is None else {
+                "version": in_use["version"], "set_by": in_use["set_by"], "at_training": in_use["evaluation"],
+            },
+            "autonomy": level,
         }
 
     @router.get("/{name}/neural")

@@ -489,6 +489,10 @@ class Workflows:
     def stats(self, name: str) -> Dict[str, Any]:
         return self._call("GET", self._p(name, "stats"))
 
+    def report(self, name: str, weeks: Optional[int] = None) -> Dict[str, Any]:
+        """The pilot report: how CDM did on this workflow's live cases (optionally the last `weeks` weeks)."""
+        return self._call("GET", self._p(name, "report"), params={"weeks": weeks} if weeks else None)
+
     def autonomy(self, name: str) -> Dict[str, Any]:
         return self._call("GET", self._p(name, "autonomy"))
 

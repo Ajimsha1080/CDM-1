@@ -291,3 +291,27 @@ weighs is predicted for it; the rest are listed as `unranked`. With nothing pred
 `GET .../world-model` adds `plan_check`: on decided cases that carried a plan and have the goal's outcomes recorded,
 how well the goal was met where the person chose `best_for_goal` and where they did not (each group needs 5 cases).
 This is an observational comparison, since people chose each action for a reason, and not a controlled test.
+
+## 9. The pilot report
+
+```bash
+curl "$CDM/v1/workflows/loan_hardship/report?weeks=8" -H "Authorization: Bearer $KEY"
+CDM_API_KEY=$KEY python scripts/pilot_report.py --url $CDM --workflow loan_hardship --weeks 8 --out report.md
+```
+
+How CDM did on the workflow's live cases, computed from the stored cases each time it is asked; the script writes the
+same answer as a Markdown document to share with the team. It counts live cases only: imported history is shown as a
+number and never mixed into the figures. Each figure carries how many cases are behind it, and one on fewer than 30 is
+marked not enough to judge.
+
+| Section | What it measures |
+|---|---|
+| Rules against reviewers | How often the rules' proposal was the reviewer's choice; escalations, which propose nothing, apart |
+| Shadow network | How often its top action was the reviewer's choice; next to the rules only on cases where the rules proposed an answer, and separately on cases the rules sent to a person |
+| AI's answers | Facts the AI read from the message, against the reviewer's own answers, per question (facts the caller sent are left out) |
+| Predictions | For the action the reviewer chose, what the world model showed before the decision against the outcome recorded afterwards, and the error of always guessing the rate those cases turned out to have (possible only in hindsight) |
+| Unfamiliar cases | How many were flagged, and how the rules did on them next to the rest |
+| Time to decision | How long cases waited for a person: not time saved |
+| Week by week, goal, autonomy | Trends, the plan check, and what the next autonomy level needs |
+
+Nothing in it is estimated, and nothing claims a cause: the network and world model advise only.

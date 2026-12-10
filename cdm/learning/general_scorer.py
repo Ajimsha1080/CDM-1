@@ -12,6 +12,7 @@ but they never change what is proposed.
 import hashlib
 import json
 import logging
+import os
 import math
 import re
 import sqlite3
@@ -38,6 +39,7 @@ EPOCHS = 300
 MAX_TEXT = 4000
 RETRAIN_EVERY = 20  # new usable decided cases before a network in use is retrained automatically...
 RETRAIN_SHARE = 0.10  # ...or this share of the cases it was trained on, whichever is larger
+MAX_PARALLEL_RETRAINS = max(1, int(os.environ.get("CDM_MAX_PARALLEL_RETRAINS", "2") or "2"))
 log = logging.getLogger(__name__)
 
 
@@ -127,11 +129,17 @@ class GeneralScorer:
         return {a: round(float(p), 4) for a, p in zip(actions, probs)}
 
 
-def train(cases: Sequence[Any], encode: TextEncoder, encoder_name: str, seed: int = 0) -> Tuple[GeneralScorer, Dict[str, Any]]:
+def train(
+    cases: Sequence[Any], encode: TextEncoder, encoder_name: str, seed: int = 0,
+    previous: Optional["GeneralScorer"] = None, previous_saw: int = 0,
+) -> Tuple[GeneralScorer, Dict[str, Any]]:
     """Trains on older decided cases and measures on the most recent ones, which it never saw.
 
     The measurement compares the network's top action, and the rules' proposal, with what the person chose on the
     same held-out cases. The returned network is then retrained on every case, so it also learns from the newest.
+
+    previous: the network in use, which learned from the first previous_saw of these cases. It is measured too, on the
+    held-out cases neither network saw, so a retraining can be kept only if it does at least as well.
     """
     usable = _usable(cases)
     if len(usable) < MIN_CASES:
@@ -186,6 +194,21 @@ def train(cases: Sequence[Any], encode: TextEncoder, encoder_name: str, seed: in
         picked = torch.argmax(logits(held_out, case_v, facts_v, actions_v, mask), dim=1)
     hits = int((picked == target).sum().item())
     rule_hits = sum(c.proposed_action == c.human_action for c in recent)
+    comparison = None
+    if previous is not None:
+        first_test = len(usable) - n_test
+        unseen = [i for i in range(n_test) if first_test + i >= previous_saw]
+        if unseen:
+            new_hits = sum(int(picked[i] == target[i]) for i in unseen)
+            old_hits = 0
+            for i in unseen:
+                c = recent[i]
+                scores = previous.score(c.text, c.assessment, c.details.get("records") or {}, c.details["actions"])
+                old_hits += max(scores, key=scores.get) == c.human_action
+            comparison = {
+                "cases": len(unseen), "new_agreement": round(new_hits / len(unseen), 4),
+                "previous_agreement": round(old_hits / len(unseen), 4),
+            }
     final = fit(usable)
     evaluation = {
         "trained_on": len(older),
@@ -196,6 +219,8 @@ def train(cases: Sequence[Any], encode: TextEncoder, encoder_name: str, seed: in
         "encoder": encoder_name,
         "seconds": round(time.time() - started, 1),
     }
+    if comparison is not None:
+        evaluation["against_previous"] = comparison
     return GeneralScorer(final, encoder_name, dim, encode, evaluation), evaluation
 
 
@@ -215,6 +240,11 @@ class ScorerStore:
                     weights BLOB, encoder TEXT, dim INTEGER, evaluation_json TEXT,
                     set_by TEXT NOT NULL, set_at REAL NOT NULL,
                     PRIMARY KEY (tenant_id, workflow, version)
+                )"""
+            )
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS workflow_scorer_events (
+                    tenant_id TEXT NOT NULL, workflow TEXT NOT NULL, at REAL NOT NULL, event_json TEXT NOT NULL
                 )"""
             )
 
@@ -240,6 +270,39 @@ class ScorerStore:
     def save(self, tenant_id: str, workflow: str, scorer: GeneralScorer, set_by: str) -> int:
         weights = save_tensors({k: v.contiguous() for k, v in scorer.net.state_dict().items()})
         return self._add(tenant_id, workflow, set_by, weights, scorer.encoder_name, scorer.dim, scorer.meta)
+
+    def record_event(self, tenant_id: str, workflow: str, event: Dict[str, Any]) -> None:
+        """What the automatic retraining last did, kept across restarts."""
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute("INSERT INTO workflow_scorer_events VALUES (?, ?, ?, ?);",
+                         (tenant_id, workflow, event.get("at", time.time()), json.dumps(event)))
+
+    def last_event(self, tenant_id: str, workflow: str) -> Optional[Dict[str, Any]]:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT event_json FROM workflow_scorer_events WHERE tenant_id = ? AND workflow = ? ORDER BY rowid DESC LIMIT 1;",
+                (tenant_id, workflow),
+            ).fetchone()
+        return json.loads(row["event_json"]) if row else None
+
+    def remove_weights(self, tenant_id: str, workflow: str, reason: str) -> int:
+        """Deletes the weights of every version of this workflow's network, keeping each version's record: after a
+        case is erased, no stored network may still carry what it learned from it. Scoring stops until a new one is
+        trained. Returns how many versions had weights."""
+        with self._lock, closing(self._connect()) as conn, conn:
+            rows = conn.execute(
+                "SELECT version, evaluation_json FROM workflow_scorers WHERE tenant_id = ? AND workflow = ? AND weights IS NOT NULL;",
+                (tenant_id, workflow),
+            ).fetchall()
+            for row in rows:
+                evaluation = {**json.loads(row["evaluation_json"] or "{}"), "weights_removed": reason}
+                conn.execute(
+                    "UPDATE workflow_scorers SET weights = NULL, evaluation_json = ? WHERE tenant_id = ? AND workflow = ? AND version = ?;",
+                    (json.dumps(evaluation), tenant_id, workflow, row["version"]),
+                )
+            for key in [k for k in self._loaded if k[:2] == (tenant_id, workflow)]:
+                self._loaded.pop(key, None)
+        return len(rows)
 
     def turn_off(self, tenant_id: str, workflow: str, set_by: str) -> bool:
         if self.latest(tenant_id, workflow) is None:
@@ -301,31 +364,52 @@ class AutoRetrainer:
     """Keeps a workflow's network up to date: retrains it in the background when enough new decisions arrived, or when
     the server's text encoder changed, by the same held-out measurement as a manual training.
 
-    Only a network an approver turned on is retrained: the first training stays an approver's choice, and a network
-    turned off stays off. A retraining finished after someone turned the network off or trained a newer one is dropped.
+    - Only a network an approver turned on is retrained: the first training stays an approver's choice, and a network
+      turned off stays off. A retraining finished after someone turned the network off or trained a newer one is dropped.
+    - The new network replaces the one in use only if it agrees with the people at least as often on held-out cases
+      neither saw; otherwise the one in use stays, and the next try waits for another round of new decisions.
+    - At most MAX_PARALLEL_RETRAINS run at once on a server; the others wait their turn.
+    - What it last did is kept in the database, so it survives a restart.
+    - After a case is erased, every stored network of that workflow loses its weights at once, and a new one is
+      trained without the case (if enough cases remain).
     """
 
     RULE = (f"after {RETRAIN_EVERY} new decided cases or {RETRAIN_SHARE:.0%} more than it was trained on, whichever is "
-            "larger, or when the server's text encoder changes")
+            "larger, or when the server's text encoder changes; kept only if it does at least as well as the one in use")
 
-    def __init__(self, scorers: ScorerStore):
+    def __init__(self, scorers: ScorerStore, max_parallel: int = MAX_PARALLEL_RETRAINS):
         self.scorers = scorers
         self._lock = threading.Lock()
+        self._slots = threading.Semaphore(max_parallel)
         self._running: Dict[Tuple[str, str], threading.Thread] = {}
-        self._last: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
     @staticmethod
-    def reason(latest: Optional[Dict[str, Any]], usable: int, encoder_name: str) -> Optional[str]:
-        """Why the network in use should be retrained now, or None."""
+    def reason(latest: Optional[Dict[str, Any]], usable: int, encoder_name: str, last_try: int = 0) -> Optional[str]:
+        """Why the network in use should be retrained now, or None. last_try: how many usable cases there were when a
+        retraining last kept the network in use instead (the next try waits for new decisions after that)."""
         if latest is None:
             return None
         if latest["encoder"] != encoder_name:
             return f"The server's text encoder is now {encoder_name}; version {latest['version']} used {latest['encoder']}."
         trained = int(latest["evaluation"].get("final_model_trained_on") or 0)
-        new = usable - trained
-        if new >= max(RETRAIN_EVERY, math.ceil(trained * RETRAIN_SHARE)):
-            return f"{new} new decided cases since version {latest['version']}, which learned from {trained}."
+        since = max(trained, last_try)
+        new = usable - since
+        if new >= max(RETRAIN_EVERY, math.ceil(since * RETRAIN_SHARE)):
+            return f"{usable - trained} new decided cases since version {latest['version']}, which learned from {trained}."
         return None
+
+    def _last_try(self, tenant_id: str, workflow: str, version: int) -> int:
+        event = self.scorers.last_event(tenant_id, workflow) or {}
+        return int(event.get("usable") or 0) if event.get("kept_version") == version else 0
+
+    def _start(self, key, *args) -> bool:
+        with self._lock:
+            if key in self._running:
+                return False
+            thread = threading.Thread(target=self._run, args=(key, *args), daemon=True)
+            self._running[key] = thread
+            thread.start()
+        return True
 
     def maybe_start(self, tenant_id: str, workflow: str, load_cases: Callable[[], Sequence[Any]],
                     encoders: Dict[str, TextEncoder]) -> Optional[str]:
@@ -339,43 +423,69 @@ class AutoRetrainer:
             return None
         cases = list(load_cases())
         encoder_name = next((n for n in encoders if n != HASHED_ENCODER), HASHED_ENCODER)
-        why = self.reason(latest, len(_usable(cases)), encoder_name)
+        why = self.reason(latest, len(_usable(cases)), encoder_name, self._last_try(tenant_id, workflow, latest["version"]))
         if why is None:
             return None
-        with self._lock:
-            if key in self._running:
-                return None
-            thread = threading.Thread(
-                target=self._run, args=(key, cases, encoders[encoder_name], encoder_name, why, latest["version"]), daemon=True,
-            )
-            self._running[key] = thread
-            thread.start()
-        return why
+        previous, _ = self.scorers.load(tenant_id, workflow, encoders)
+        started = self._start(key, cases, encoders[encoder_name], encoder_name, why, latest["version"], previous,
+                              int(latest["evaluation"].get("final_model_trained_on") or 0))
+        return why if started else None
 
-    def _run(self, key, cases, encode, encoder_name, why, based_on) -> None:
+    def after_erasure(self, tenant_id: str, workflow: str, load_cases: Callable[[], Sequence[Any]],
+                      encoders: Dict[str, TextEncoder]) -> Dict[str, Any]:
+        """A case of this workflow was erased: remove every stored network's weights now, and, if a network was in
+        use, train a new one without the case in the background."""
+        key = (tenant_id, workflow)
+        in_use = self.scorers.latest(tenant_id, workflow)
+        removed = self.scorers.remove_weights(tenant_id, workflow, "A case it learned from was erased.")
+        out: Dict[str, Any] = {"network_versions_wiped": removed, "retraining": False}
+        if in_use is not None:
+            encoder_name = next((n for n in encoders if n != HASHED_ENCODER), HASHED_ENCODER)
+            with self._lock:
+                running = self._running.get(key)
+            if running is not None:  # it learned from the erased case too: its result will be dropped
+                running.join()
+            out["retraining"] = self._start(
+                key, list(load_cases()), encoders[encoder_name], encoder_name, "A case was erased.", None, None, 0,
+            )
+        return out
+
+    def _run(self, key, cases, encode, encoder_name, why, based_on, previous, previous_saw) -> None:
+        """based_on: the version in use when this started (None: none, after an erasure)."""
+        event: Dict[str, Any] = {"reason": why}
         try:
-            scorer, evaluation = train(cases, encode, encoder_name)
-            scorer.meta = {**evaluation, "retrained_because": why}
+            with self._slots:
+                scorer, evaluation = train(cases, encode, encoder_name, previous=previous, previous_saw=previous_saw)
+            event["usable"] = evaluation["final_model_trained_on"]
             latest = self.scorers.latest(*key)
-            if latest is None or latest["version"] != based_on:
-                self._last[key] = {"dropped": "The network was turned off or replaced while this retraining ran.", "at": time.time()}
+            if (latest["version"] if latest else None) != based_on:
+                event["dropped"] = "The network was turned off or replaced while this retraining ran."
                 return
-            version = self.scorers.save(*key, scorer, "auto:retrain")
-            self._last[key] = {"version": version, "reason": why, "evaluation": scorer.meta, "at": time.time()}
+            against = evaluation.get("against_previous")
+            if against and against["cases"] >= MIN_TEST_CASES and against["new_agreement"] < against["previous_agreement"]:
+                event.update({"kept_version": based_on, "evaluation": evaluation,
+                              "kept": "The new network did worse than the one in use on held-out cases neither saw."})
+                return
+            scorer.meta = {**evaluation, "retrained_because": why}
+            event.update({"version": self.scorers.save(*key, scorer, "auto:retrain"), "evaluation": scorer.meta})
         except NotEnoughData as e:
-            self._last[key] = {"error": str(e), "at": time.time()}
+            event["error"] = str(e)
         except Exception as e:  # the network in use keeps scoring; the next decision tries again
             log.exception("Automatic retraining failed for %s", key)
-            self._last[key] = {"error": f"{type(e).__name__}: {str(e)[:300]}", "at": time.time()}
+            event["error"] = f"{type(e).__name__}: {str(e)[:300]}"
         finally:
-            with self._lock:
-                self._running.pop(key, None)
+            event["at"] = time.time()
+            try:
+                self.scorers.record_event(*key, event)
+            finally:
+                with self._lock:
+                    self._running.pop(key, None)
 
     def status(self, tenant_id: str, workflow: str) -> Dict[str, Any]:
         key = (tenant_id, workflow)
         with self._lock:
             running = key in self._running
-        return {"retrains": self.RULE, "training_now": running, "last": self._last.get(key)}
+        return {"retrains": self.RULE, "training_now": running, "last": self.scorers.last_event(tenant_id, workflow)}
 
     def wait(self, timeout: Optional[float] = None) -> None:
         """Waits for the retrainings running now (for tests and shutdown)."""

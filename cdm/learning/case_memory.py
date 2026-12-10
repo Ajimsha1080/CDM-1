@@ -48,7 +48,7 @@ def find_precedents(
     """Most similar decided cases of the same tenant and workflow: by shared wording, or by meaning with embed."""
     cases = [
         c for c in store.list(tenant_id, status="decided", limit=history, workflow=workflow)
-        if c.workflow == workflow and not c.assessment.get("injection_signals")
+        if c.workflow == workflow and not c.assessment.get("injection_signals") and c.erased_at is None
     ]
     if not cases or not text.strip():
         return []

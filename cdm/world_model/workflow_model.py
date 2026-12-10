@@ -51,6 +51,7 @@ MAX_REFERENCE_CASES = 5000  # the most recent decided cases a new case is compar
 TEXT_DIMS = 32  # with a text encoder on: how many numbers a message's meaning is reduced to
 BACKGROUND_FROM = 500  # from this many decided cases, a workflow's model is rebuilt in the background
 MAX_CACHED_VECTORS = 200_000  # message vectors kept, so a message is encoded once
+MAX_PARALLEL_REBUILDS = 2  # background rebuilds running at once on a server; the others wait their turn
 NOTE = "Patterns in this workflow's past outcomes, not proof that an action causes them. Never changes the proposal."
 
 State = Tuple[Dict[str, str], Dict[str, Any]]  # (facts: question -> yes/no/unknown, records: name -> value)
@@ -435,6 +436,7 @@ class WorldModelCache:
         self._building: Dict[Tuple[str, str], threading.Thread] = {}
         self._vectors: Dict[Tuple[str, str], Tuple[float, ...]] = {}
         self._max = max_entries
+        self._slots = threading.Semaphore(MAX_PARALLEL_REBUILDS)
 
     def _cached_embed(self, embed: Optional[Embed], encoder: Optional[str]) -> Optional[Embed]:
         if embed is None:
@@ -464,7 +466,8 @@ class WorldModelCache:
     def _build_in_background(self, *args) -> None:
         key = args[0]
         try:
-            self._build(*args)
+            with self._slots:
+                self._build(*args)
         except Exception:  # the previous model keeps answering; the next request tries again
             log.exception("World model rebuild failed for %s", key)
         finally:
@@ -489,6 +492,19 @@ class WorldModelCache:
                     thread.start()
                 return hit[1]
         return self._build(*args)
+
+    def forget(self, tenant_id: str, workflow: str, text: str) -> None:
+        """After a case is erased: drops this workflow's model, and the erased message's vectors, so nothing in memory
+        still holds it. The next request rebuilds the model at once, without the case."""
+        key = (tenant_id, workflow)
+        with self._lock:
+            running = self._building.get(key)
+        if running is not None:  # a rebuild that may still include the case: let it finish, then drop it
+            running.join()
+        with self._lock:
+            self._entries.pop(key, None)
+            for vector_key in [k for k in self._vectors if k[1] == text]:
+                self._vectors.pop(vector_key, None)
 
     def rebuilding(self, tenant_id: str, workflow: str) -> bool:
         with self._lock:

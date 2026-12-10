@@ -282,6 +282,25 @@ def build_workflow_router(
             retrainer.maybe_start(tenant_id, name, lambda: store.trainable(tenant_id, workflow=name), encoders())
         return decided
 
+    @router.post("/{name}/cases/{case_id}/erase")
+    def erase_case(name: str = WorkflowName, case_id: str = Path(..., max_length=64), tenant: Dict[str, Any] = Depends(authenticate)):
+        """Erases a case's content, for a request to delete someone's data. The message, records, facts, evidence,
+        note and reviewed facts are removed; the decision record (actions, who decided and when, outcome numbers)
+        stays for audit. Nothing learns from the case again: the world model drops it at once, and every stored network
+        of this workflow loses its weights, a new one being trained without the case."""
+        require(tenant, "approver")
+        tenant_id = tenant["tenant_id"]
+        case = case_or_404(tenant_id, name, case_id)
+        if case.erased_at is not None:
+            return {"case": case, "already_erased": True}
+        erased = store.erase(tenant_id, case_id, f"key:{tenant.get('key_id', 'unknown')}")
+        world_models.forget(tenant_id, name, case.text)
+        networks = None
+        if retrainer is not None:
+            networks = retrainer.after_erasure(tenant_id, name, lambda: store.trainable(tenant_id, workflow=name), encoders())
+        # The erased content and network weights are gone from the tables; rebuild the file so no old copy stays in it
+        return {"case": erased, "already_erased": False, "networks": networks, "file_compacted": store.compact()}
+
     @router.post("/{name}/cases/{case_id}/outcome", response_model=HumanCase)
     def record_outcome(
         req: OutcomeRequest, name: str = WorkflowName, case_id: str = Path(..., max_length=64),

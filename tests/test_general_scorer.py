@@ -262,7 +262,7 @@ def test_a_retraining_overtaken_by_a_person_is_dropped(auto):
     auto.post("/v1/workflows/loan_hardship/neural/train")
     auto.post("/v1/workflows/loan_hardship/neural/train")  # version 2, set by a person while version 1 was retraining
     key = ("a", "loan_hardship")
-    auto.retrainer._run(key, auto.store.trainable("a", workflow="loan_hardship"), hashed_words, HASHED_ENCODER, "test", 1)
+    auto.retrainer._run(key, auto.store.trainable("a", workflow="loan_hardship"), hashed_words, HASHED_ENCODER, "test", 1, None, 0)
     assert auto.scorers.latest(*key)["version"] == 2
     assert "turned off or replaced" in auto.get("/v1/workflows/loan_hardship/neural").json()["auto_retrain"]["last"]["dropped"]
 
@@ -278,3 +278,190 @@ def test_when_a_retraining_is_due():
     assert AutoRetrainer.reason(big, 1099, HASHED_ENCODER) is None  # 10% of 1,000 is more than 20
     assert AutoRetrainer.reason(big, 1100, HASHED_ENCODER) is not None
     assert "text encoder is now" in AutoRetrainer.reason(latest, 100, TEXT_ENCODER)
+
+
+# --- Keeping the better network, a limit on parallel retraining, and status that survives a restart ---------------
+
+def _fake_train(evaluation_extra, gate=None, seen=None):
+    """Stands in for train(): a real small network, with the measurement the test needs."""
+    real = train  # the real training, imported at the top of this file
+
+    def fake(cases, encode, encoder_name, seed=0, previous=None, previous_saw=0):
+        if seen is not None:
+            seen["now"] += 1
+            seen["most"] = max(seen["most"], seen["now"])
+        try:
+            if gate is not None:
+                assert gate.wait(10)
+            scorer, evaluation = real(cases, encode, encoder_name, seed)
+            evaluation = {**evaluation, **evaluation_extra}
+            scorer.meta = evaluation
+            return scorer, evaluation
+        finally:
+            if seen is not None:
+                seen["now"] -= 1
+
+    return fake
+
+
+def test_a_retrained_network_that_does_worse_is_not_used(auto, monkeypatch):
+    import cdm.learning.general_scorer as gs
+
+    _decided(auto, _texts(60))
+    auto.post("/v1/workflows/loan_hardship/neural/train")
+    worse = {"against_previous": {"cases": 20, "new_agreement": 0.7, "previous_agreement": 0.9}}
+    monkeypatch.setattr(gs, "train", _fake_train(worse))
+    _decided(auto, _texts(gs.RETRAIN_EVERY, seed=5))
+    auto.retrainer.wait(60)
+    status = auto.get("/v1/workflows/loan_hardship/neural").json()
+    assert status["network"]["version"] == 1  # the one in use stays
+    assert status["auto_retrain"]["last"]["kept_version"] == 1 and "did worse" in status["auto_retrain"]["last"]["kept"]
+    _decided(auto, _texts(1, seed=6))  # one more decision is not a new round: no retraining is started
+    assert auto.retrainer.status("a", "loan_hardship")["training_now"] is False
+    assert auto.get("/v1/workflows/loan_hardship/neural").json()["auto_retrain"]["last"]["kept_version"] == 1
+
+
+def test_at_most_the_allowed_number_of_retrainings_run_at_once(tmp_path, monkeypatch):
+    import threading
+
+    import cdm.learning.general_scorer as gs
+
+    db = str(tmp_path / "h.db")
+    store, scorers = HumanDecisionStore(db), ScorerStore(db)
+    gate, seen = threading.Event(), {"now": 0, "most": 0}
+    retrainer = gs.AutoRetrainer(scorers, max_parallel=1)
+    cases = []
+    for text, action in _texts(40):
+        case = store.create(tenant_id="a", workflow="loan_hardship", text=text, details={"records": FULL, "actions": LOAN.final_actions},
+                            assessment={"facts": {}}, proposed_action="offer_payment_plan", training_allowed=True)
+        cases.append(store.decide("a", case.case_id, action, "jo@key:k1", None))
+    for workflow in ("w1", "w2", "w3"):
+        scorers.save("a", workflow, train(cases, hashed_words, HASHED_ENCODER)[0], "key:k1")
+    monkeypatch.setattr(gs, "train", _fake_train({}, gate=gate, seen=seen))
+    for workflow in ("w1", "w2", "w3"):
+        assert retrainer._start(("a", workflow), cases, hashed_words, HASHED_ENCODER, "test", 1, None, 0)
+    gate.set()
+    retrainer.wait(60)
+    assert seen["most"] == 1
+    assert all(scorers.latest("a", w)["version"] == 2 for w in ("w1", "w2", "w3"))
+
+
+def test_what_retraining_last_did_survives_a_restart(auto):
+    from cdm.learning.general_scorer import RETRAIN_EVERY, AutoRetrainer
+
+    _decided(auto, _texts(40))
+    auto.post("/v1/workflows/loan_hardship/neural/train")
+    _decided(auto, _texts(RETRAIN_EVERY, seed=7))
+    auto.retrainer.wait(60)
+    restarted = AutoRetrainer(auto.scorers)  # a new server process, same database
+    assert restarted.status("a", "loan_hardship")["last"]["version"] == 2
+
+
+def test_a_retraining_is_due_again_only_after_a_new_round_since_the_last_try():
+    from cdm.learning.general_scorer import AutoRetrainer
+
+    latest = {"version": 3, "encoder": HASHED_ENCODER, "evaluation": {"final_model_trained_on": 100}}
+    assert AutoRetrainer.reason(latest, 125, HASHED_ENCODER, last_try=120) is None
+    assert AutoRetrainer.reason(latest, 140, HASHED_ENCODER, last_try=120) is not None
+
+
+# --- Erasing a case ----------------------------------------------------------------------------------------------
+
+def _decided_ids(client, cases):
+    ids = []
+    for text, action in cases:
+        case = client.post("/v1/workflows/loan_hardship/cases",
+                           json={"text": text, "records": FULL, "facts": YES, "training_allowed": True}).json()
+        client.post(f"/v1/workflows/loan_hardship/cases/{case['case_id']}/decision",
+                    json={"action": action, "operator_id": "jo", "note": "spoke to them"})
+        ids.append(case["case_id"])
+    return ids
+
+
+def test_erasing_a_case_removes_its_content_and_keeps_the_decision_record(auto):
+    case_id = _decided_ids(auto, [("My name is Ann Lee, I lost my job at the mill", "offer_payment_plan")])[0]
+    auto.post(f"/v1/workflows/loan_hardship/cases/{case_id}/outcome", json={"resolved": True})
+    body = auto.post(f"/v1/workflows/loan_hardship/cases/{case_id}/erase").json()
+    case = body["case"]
+    assert body["already_erased"] is False and case["erased_at"] and case["erased_by"] == "key:k1"
+    assert case["text"] == "" and "records" not in case["details"] and case["note"] is None and case["reviewed_facts"] is None
+    assert "Ann Lee" not in json.dumps(auto.store.get("a", case_id).model_dump())
+    assert case["human_action"] == "offer_payment_plan" and case["reviewer"] == "jo@key:k1" and case["outcome"] == {"resolved": True}
+    assert case["training_allowed"] is False and all(c.case_id != case_id for c in auto.store.trainable("a"))
+    assert auto.post(f"/v1/workflows/loan_hardship/cases/{case_id}/erase").json()["already_erased"] is True
+
+
+def test_an_erased_case_is_never_matched_again(auto):
+    from cdm.learning.case_memory import find_precedents
+
+    case_id = _decided_ids(auto, [("the casino took my wages again", "decline_plan")])[0]
+    assert find_precedents(auto.store, "a", "loan_hardship", "the casino took my wages")
+    auto.post(f"/v1/workflows/loan_hardship/cases/{case_id}/erase")
+    assert find_precedents(auto.store, "a", "loan_hardship", "the casino took my wages") == []
+
+
+def test_erasing_a_case_wipes_every_network_that_learned_from_it_and_retrains_without_it(auto):
+    ids = _decided_ids(auto, _texts(40))
+    auto.post("/v1/workflows/loan_hardship/neural/train")
+    auto.post("/v1/workflows/loan_hardship/neural/train")  # two versions, both learned from every case
+    body = auto.post(f"/v1/workflows/loan_hardship/cases/{ids[0]}/erase").json()
+    assert body["networks"] == {"network_versions_wiped": 2, "retraining": True}
+    auto.retrainer.wait(60)
+    import sqlite3
+
+    with sqlite3.connect(auto.scorers.db_path) as conn:
+        rows = conn.execute("SELECT version, weights IS NOT NULL FROM workflow_scorers ORDER BY version").fetchall()
+    assert rows == [(1, 0), (2, 0), (3, 1)]  # only the network trained without the case has weights
+    network = auto.get("/v1/workflows/loan_hardship/neural").json()["network"]
+    assert network["version"] == 3 and network["evaluation"]["final_model_trained_on"] == 39
+    assert network["evaluation"]["retrained_because"] == "A case was erased."
+
+
+def test_with_too_few_cases_left_the_network_stays_off_after_an_erasure(auto):
+    ids = _decided_ids(auto, _texts(MIN_CASES))
+    auto.post("/v1/workflows/loan_hardship/neural/train")
+    auto.post(f"/v1/workflows/loan_hardship/cases/{ids[0]}/erase")
+    auto.retrainer.wait(60)
+    status = auto.get("/v1/workflows/loan_hardship/neural").json()
+    assert status["network"] is None and "at least" in status["auto_retrain"]["last"]["error"]
+    case = auto.post("/v1/workflows/loan_hardship/cases", json={"text": "I lost my job.", "records": FULL, "facts": YES}).json()
+    assert case["assessment"]["neural_shadow"] is None
+
+
+def test_erasing_a_case_makes_the_world_model_forget_it(auto):
+    ids = _decided_ids(auto, _texts(25))
+    for case_id in ids:
+        auto.post(f"/v1/workflows/loan_hardship/cases/{case_id}/outcome", json={"resolved": True})
+    assert auto.get("/v1/workflows/loan_hardship/world-model").json()["familiarity"]["compared_with"] == 25
+    auto.post(f"/v1/workflows/loan_hardship/cases/{ids[0]}/erase")
+    assert auto.get("/v1/workflows/loan_hardship/world-model").json()["familiarity"]["compared_with"] == 24
+
+
+def test_only_approvers_erase(auto):
+    case_id = _decided_ids(auto, _texts(1))[0]
+    app = FastAPI()
+    db = auto.store.db_path
+    app.include_router(build_workflow_router(lambda: {"tenant_id": "a", "role": "agent", "key_id": "k2"},
+                                             HumanDecisionStore(db), PackStore(db), lambda t: None, scorers=ScorerStore(db)))
+    assert TestClient(app).post(f"/v1/workflows/loan_hardship/cases/{case_id}/erase").status_code == 403
+    assert auto.post("/v1/workflows/loan_hardship/cases/nope/erase").status_code == 404
+
+
+def test_erased_words_are_gone_from_the_database_files_themselves(auto):
+    """SQLite keeps old copies of rows in unused space; an erasure must leave none in the files, even while another
+    connection is open, as in a running server."""
+    import glob
+    import sqlite3
+
+    held = sqlite3.connect(auto.store.db_path)
+    held.execute("SELECT 1 FROM human_cases").fetchall()
+    try:
+        ids = _decided_ids(auto, [(f"Zebedee Quarrington-Smythe, case {i}, lost the job at Fenwick " + "x" * 300, "offer_payment_plan")
+                                  for i in range(30)])
+        body = auto.post(f"/v1/workflows/loan_hardship/cases/{ids[0]}/erase").json()
+        assert body["file_compacted"] is True
+        files = glob.glob(auto.store.db_path + "*")  # the database and its write-ahead log
+        assert files and not any(b"Zebedee Quarrington-Smythe, case 0," in open(f, "rb").read() for f in files)
+        assert any(b"Zebedee Quarrington-Smythe, case 1," in open(f, "rb").read() for f in files)  # the others stay
+    finally:
+        held.close()

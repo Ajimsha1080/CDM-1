@@ -92,6 +92,22 @@ curl -X POST $CDM/v1/workflows/loan_hardship/cases/$CASE/outcome -H "Authorizati
 
 The reviewer's `facts` are the labels that measure your LLM. Outcomes become the expected outcomes shown on later cases.
 
+**Erasing a case** (for a request to delete someone's data), approver only:
+
+```bash
+curl -X POST $CDM/v1/workflows/loan_hardship/cases/$CASE/erase -H "Authorization: Bearer $APPROVER_KEY"
+```
+
+The message, records, facts, evidence, note and reviewed facts are removed. The decision record stays for audit: the
+proposed and chosen action, who decided and when, the outcome numbers, and who erased it and when (`erased_at`,
+`erased_by`). Its text is also blanked where later cases kept it as a precedent. Nothing learns from the case again:
+it leaves training and past-case matching, the world model drops it at once, and every stored version of the
+workflow's network loses its weights; if a network was in use, a new one is trained without the case in the
+background (with too few cases left, the network stays off and says why). Version records are kept, marked
+`weights_removed`. Finally the database file is rebuilt (`VACUUM`), because SQLite otherwise keeps old copies of rows
+in unused space; `file_compacted` says whether that ran. It rewrites the whole file, so it takes longer on a large
+database. Erasing twice changes nothing.
+
 ## 4. Measure, then trust
 
 ```bash
@@ -143,8 +159,11 @@ DELETE /v1/workflows/{name}/neural         # approver; stops shadow scoring (ear
 - **It keeps itself up to date.** Once an approver has trained it, it retrains in the background after 20 new decided
   cases or 10% more than it learned from, whichever is larger, and when the server's text encoder changes; each
   retraining is measured on held-out cases like a manual one, saved as a new version with `set_by: auto:retrain`
-  and `evaluation.retrained_because`. `GET .../neural` shows `auto_retrain`: the rule, whether one runs now, and the
-  last result. It never trains a workflow nobody turned on, and a network turned off stays off.
+  and `evaluation.retrained_because`. It never trains a workflow nobody turned on, and a network turned off stays off.
+- A retrained network replaces the one in use only if it agrees with the people at least as often on held-out cases
+  neither saw (`evaluation.against_previous`); otherwise the one in use stays and the next try waits for another
+  round of decisions. At most 2 retrainings run at once on a server (`CDM_MAX_PARALLEL_RETRAINS`); the others wait.
+  `GET .../neural` shows `auto_retrain`: the rule, whether one runs now, and the last result, kept across restarts.
 - With few cases it learns little: on 48 training cases it can miss wording it has never seen.
 
 CDM's only other network of its own is the world model's challenger (section 7). The earlier customer-support

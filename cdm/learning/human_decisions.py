@@ -5,6 +5,7 @@ A decision cannot be changed once made, and a case is exported for training only
 """
 
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -17,6 +18,9 @@ from pydantic import BaseModel, Field
 
 # Tenants for AI-made cases: never trainable, so invented cases cannot pass for real ones
 SYNTHETIC_TENANT_PREFIX = "synthetic_"
+
+
+logger = logging.getLogger(__name__)
 
 
 class HumanCase(BaseModel):
@@ -37,6 +41,9 @@ class HumanCase(BaseModel):
     outcome: Optional[Dict[str, Any]] = None
     # The reviewer's own answers to the workflow's questions, the labels real cases provide
     reviewed_facts: Optional[Dict[str, str]] = None
+    # Set when the case's content was erased: the decision record stays, the message and personal details do not
+    erased_at: Optional[float] = None
+    erased_by: Optional[str] = None
 
 
 class AlreadyDecided(ValueError):
@@ -76,6 +83,9 @@ class HumanDecisionStore:
             columns = {r["name"] for r in conn.execute("PRAGMA table_info(human_cases);")}
             if "reviewed_facts_json" not in columns:
                 conn.execute("ALTER TABLE human_cases ADD COLUMN reviewed_facts_json TEXT;")
+            if "erased_at" not in columns:
+                conn.execute("ALTER TABLE human_cases ADD COLUMN erased_at REAL;")
+                conn.execute("ALTER TABLE human_cases ADD COLUMN erased_by TEXT;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS human_case_outcomes (
@@ -288,15 +298,72 @@ class HumanDecisionStore:
             "ai_fact_accuracy": round(confirmed / checked, 4) if checked else None,
         }
 
-    def outcome_fingerprint(self, tenant_id: str, workflow: str) -> Tuple[int, float]:
-        """Changes whenever an outcome is recorded on one of this workflow's cases: for rebuilding what learns from them."""
+    def outcome_fingerprint(self, tenant_id: str, workflow: str) -> Tuple[int, float, int, float]:
+        """Changes whenever an outcome is recorded on one of this workflow's cases, or one of them is erased: for
+        rebuilding what learns from them."""
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT COUNT(*), COALESCE(MAX(o.recorded_at), 0) FROM human_case_outcomes o JOIN human_cases c "
                 "ON c.tenant_id = o.tenant_id AND c.case_id = o.case_id WHERE c.tenant_id = ? AND c.workflow = ?;",
                 (tenant_id, workflow),
             ).fetchone()
-        return int(row[0]), float(row[1])
+            erased = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(erased_at), 0) FROM human_cases "
+                "WHERE tenant_id = ? AND workflow = ? AND erased_at IS NOT NULL;",
+                (tenant_id, workflow),
+            ).fetchone()
+        return int(row[0]), float(row[1]), int(erased[0]), float(erased[1])
+
+    def erase(self, tenant_id: str, case_id: str, erased_by: str) -> Optional[HumanCase]:
+        """Erases a case's content, for a request to delete someone's data: the message, records, facts, evidence,
+        note and reviewed facts. What stays is the decision record (proposed and chosen action, who and when, and the
+        recorded outcome numbers), with who erased it and when. An erased case is never trained on again.
+
+        Its text is also removed from the precedents other cases keep. Returns the case as it is now, or None when
+        there is no such case. Erasing twice changes nothing.
+        """
+        case = self.get(tenant_id, case_id)
+        if case is None or case.erased_at is not None:
+            return case
+        kept_details = {k: case.details[k] for k in ("actions", "pack_version") if k in case.details}
+        kept_assessment = {"erased": True, "injection_signals": case.assessment.get("injection_signals") or []}
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE human_cases SET text = '', details_json = ?, assessment_json = ?, note = NULL,
+                    reviewed_facts_json = NULL, training_allowed = 0, erased_at = ?, erased_by = ?
+                WHERE tenant_id = ? AND case_id = ?;
+                """,
+                (json.dumps(kept_details), json.dumps(kept_assessment), time.time(), erased_by, tenant_id, case_id),
+            )
+            # Later cases keep the similar past cases they were shown (precedents), with their text: blank it there too
+            rows = conn.execute(
+                "SELECT case_id, assessment_json FROM human_cases WHERE tenant_id = ? AND case_id != ? AND instr(assessment_json, ?) > 0;",
+                (tenant_id, case_id, case_id),
+            ).fetchall()
+            for row in rows:
+                assessment = json.loads(row["assessment_json"])
+                for precedent in assessment.get("precedents") or []:
+                    if precedent.get("case_id") == case_id:
+                        precedent.update({"text": "", "erased": True})
+                conn.execute(
+                    "UPDATE human_cases SET assessment_json = ? WHERE tenant_id = ? AND case_id = ?;",
+                    (json.dumps(assessment), tenant_id, row["case_id"]),
+                )
+        return self.get(tenant_id, case_id)
+
+    def compact(self) -> bool:
+        """Rebuilds the database file and empties its write-ahead log, so content erased from it is gone from the
+        files too: SQLite otherwise keeps old copies of rows in unused space until it reuses it. The whole file is
+        rewritten, so this takes longer the larger it is. Returns False if another connection kept it from running."""
+        try:
+            with self._connect() as conn:
+                conn.execute("VACUUM;")
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            return True
+        except sqlite3.OperationalError as e:
+            logger.warning("Could not compact %s after an erasure: %s", self.db_path, e)
+            return False
 
     def trainable(self, tenant_id: Optional[str] = None, workflow: Optional[str] = None) -> List[HumanCase]:
         """Decided cases whose tenant allowed training, excluding texts flagged as possible attacks."""

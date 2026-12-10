@@ -106,7 +106,43 @@ workflow's network loses its weights; if a network was in use, a new one is trai
 background (with too few cases left, the network stays off and says why). Version records are kept, marked
 `weights_removed`. Finally the database file is rebuilt (`VACUUM`), because SQLite otherwise keeps old copies of rows
 in unused space; `file_compacted` says whether that ran. It rewrites the whole file, so it takes longer on a large
-database. Erasing twice changes nothing.
+database. Erasing twice changes nothing. An imported case keeps its `external_id`, so importing the same history
+again cannot bring it back.
+
+**Importing your team's past cases**, approver only, so learning starts from your history instead of from zero:
+
+```bash
+curl -X POST $CDM/v1/workflows/loan_hardship/cases/import -H "Authorization: Bearer $APPROVER_KEY"   -d '{"cases": [{"text": "I lost my job, can I pay later?", "records": {"balance": 1200, "days_overdue": 20, "plans_last_year": 0},
+                  "action": "offer_payment_plan", "operator_id": "jo", "decided_at": 1767225600,
+                  "outcome": {"resolved": true, "hours_to_resolve": 30}, "external_id": "ticket-8812", "training_allowed": true}]}'
+```
+
+Up to 200 cases per request, as one request against the rate limit. Each gets what CDM's rules would have proposed,
+then your team's decision at `decided_at` (so training, which tests on the newest cases, sees your history in its real
+order), with its outcome and, optionally, the reviewer's `facts` and a `note`. A request imports all its cases or none:
+a wrong one is named in `problems`. Give each case an `external_id` (your own reference, not a person's name or
+details): importing again skips the ones already there, so an import that stopped part-way can simply be run again.
+Messages go to your LLM only with `"use_llm": true` (at most 20 cases per request); otherwise the rules read them
+without an LLM, as the proposal they would have made without one. Imported cases are marked (`assessment.imported`) and
+left out of the agreement figures that autonomy is earned on (`stats.imported` counts them): only live use earns
+autonomy. `training_allowed` works as for live cases: set it only where the people concerned agreed.
+
+**From Python**, the SDK covers the same calls, including importing in batches:
+
+```python
+from sdk import CDM
+
+cdm = CDM(mode="hosted", base_url="https://cdm.example.com", api_key=APPROVER_KEY)
+cdm.workflows.import_cases("loan_hardship", past_cases)          # batches of 200; run again after a failure
+case = cdm.workflows.create_case("loan_hardship", text, records=records, training_allowed=True)
+cdm.workflows.decide("loan_hardship", case["case_id"], "offer_payment_plan", operator_id="jo")
+cdm.workflows.record_outcome("loan_hardship", case["case_id"], resolved=True, hours_to_resolve=30)
+cdm.workflows.network("loan_hardship"); cdm.workflows.world_model("loan_hardship")
+```
+
+On HTTP 429 it waits as long as the server's `Retry-After` says (at most 60 s) and tries again. After a lost
+connection it retries reads only: a write may have arrived even though its answer did not, so it raises instead of
+sending it twice. Errors carry `status_code` and the API's `detail`.
 
 ## 4. Measure, then trust
 

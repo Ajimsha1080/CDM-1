@@ -67,8 +67,12 @@ class CognitiveEngineResponse(BaseModel):
 
 
 class CDMError(Exception):
-    """Base exception for CDM SDK operations."""
-    pass
+    """Base exception for CDM SDK operations. status_code and detail are set when the API answered."""
+
+    def __init__(self, message: str = "", status_code: Optional[int] = None, detail: Any = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.detail = detail
 
 
 class CDMAuthenticationError(CDMError):
@@ -93,6 +97,7 @@ class CDM:
         timeout: float = 30.0,
         max_retries: int = 3,
         local_files_only: bool = True,
+        session: Optional[Any] = None,
     ):
         """Args:
 
@@ -103,6 +108,7 @@ class CDM:
             timeout: Network request timeout in seconds.
             max_retries: Retry attempts on transient network errors.
             local_files_only: Kept for older callers; local mode loads nothing.
+            session: Optional HTTP session for the workflow calls (anything with requests.Session's request()).
         """
         if mode not in {"local", "hosted", "auto"}:
             raise ValueError(f"Invalid mode '{mode}'. Choose 'local', 'hosted', or 'auto'.")
@@ -111,6 +117,8 @@ class CDM:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.max_retries = max_retries
+        self._session = session
+        self.workflows = Workflows(self)
 
         # Determine concrete execution mode
         if mode == "local":
@@ -332,3 +340,169 @@ class CDM:
                 time.sleep(0.5 * (attempt + 1))
 
         raise CDMError("Exhausted maximum retry attempts.")
+
+
+# --- Workflows ----------------------------------------------------------------------------------------------------
+
+MAX_RETRY_WAIT = 60.0
+
+
+class Workflows:
+    """Domain workflows on a CDM server (hosted mode): cases, decisions, outcomes, erasure, importing past cases,
+    and what each workflow's network and world model have learned. Responses are the API's JSON, as dicts.
+
+    CDM proposes; a person decides. Nothing here makes CDM act by itself."""
+
+    def __init__(self, client: "CDM"):
+        self._client = client
+
+    def _call(self, method: str, path: str, body: Any = None, params: Optional[Dict[str, Any]] = None) -> Any:
+        c = self._client
+        if c.mode != "hosted":
+            raise CDMError("Workflows need a CDM server: create the client with mode='hosted'.")
+        session = c._session or requests.Session()
+        url = f"{c.base_url}{path}"
+        headers = {"Content-Type": "application/json"}
+        if c.api_key:
+            headers["Authorization"] = f"Bearer {c.api_key}"
+        for attempt in range(max(1, c.max_retries)):
+            try:
+                resp = session.request(method, url, json=body, params=params, headers=headers, timeout=c.timeout)
+            except requests.RequestException as e:
+                # Only reads are retried: a write may have arrived even though the answer did not
+                if method != "GET" or attempt == c.max_retries - 1:
+                    raise CDMError(f"Connection failure to CDM API at {url}: {e}") from e
+                time.sleep(0.5 * (attempt + 1))
+                continue
+            if resp.status_code == 429:
+                # Refused before anything was done, so any call can be sent again once the server says
+                if attempt == c.max_retries - 1:
+                    raise CDMRateLimitError("Rate limit exceeded (HTTP 429).", 429)
+                try:
+                    wait = float(resp.headers.get("Retry-After", 1.0 * (attempt + 1)))
+                except ValueError:
+                    wait = 1.0 * (attempt + 1)
+                time.sleep(min(max(wait, 0.0), MAX_RETRY_WAIT))
+                continue
+            try:
+                data = resp.json()
+            except ValueError:
+                data = resp.text
+            if resp.status_code == 401:
+                raise CDMAuthenticationError("API Key authentication rejected (HTTP 401).", 401, data)
+            if resp.status_code >= 400:
+                detail = data.get("detail", data) if isinstance(data, dict) else data
+                raise CDMError(f"API Error {resp.status_code}: {detail}", resp.status_code, detail)
+            return data
+        raise CDMError("Exhausted maximum retry attempts.")
+
+    @staticmethod
+    def _p(name: str, *parts: str) -> str:
+        from urllib.parse import quote
+        return "/v1/workflows/" + "/".join(quote(x, safe="") for x in (name, *parts))
+
+    # Workflows themselves
+    def list(self) -> Dict[str, Any]:
+        return self._call("GET", "/v1/workflows")
+
+    def examples(self) -> List[Dict[str, Any]]:
+        """Ready-made workflows to copy, change and save under your own name."""
+        return self._call("GET", "/v1/workflows/examples")
+
+    def get(self, name: str) -> Dict[str, Any]:
+        return self._call("GET", self._p(name))
+
+    def save(self, pack: Dict[str, Any]) -> Dict[str, Any]:
+        """Defines or changes a workflow (approver key). Each save is a new version."""
+        return self._call("PUT", self._p(pack["name"]), pack)
+
+    # Cases
+    def create_case(
+        self, name: str, text: str, records: Optional[Dict[str, Any]] = None,
+        facts: Optional[Dict[str, str]] = None, training_allowed: bool = False,
+    ) -> Dict[str, Any]:
+        """Assesses a case and queues it for a person. training_allowed: only with the sender's permission."""
+        return self._call("POST", self._p(name, "cases"), {
+            "text": text, "records": records or {}, "facts": facts or {}, "training_allowed": training_allowed,
+        })
+
+    def list_cases(self, name: str, status: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        params: Dict[str, Any] = {"limit": limit}
+        if status:
+            params["status"] = status
+        return self._call("GET", self._p(name, "cases"), params=params)
+
+    def get_case(self, name: str, case_id: str) -> Dict[str, Any]:
+        return self._call("GET", self._p(name, "cases", case_id))
+
+    def decide(
+        self, name: str, case_id: str, action: str, operator_id: str,
+        note: Optional[str] = None, facts: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """A person's final decision (approver key). facts: the reviewer's answers to all questions, or None."""
+        return self._call("POST", self._p(name, "cases", case_id, "decision"), {
+            "action": action, "operator_id": operator_id, "note": note, "facts": facts,
+        })
+
+    def record_outcome(
+        self, name: str, case_id: str, resolved: Optional[bool] = None, reopened: Optional[bool] = None,
+        success: Optional[bool] = None, hours_to_resolve: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """What happened afterwards (approver or reporter key). Give at least one."""
+        outcome = {k: v for k, v in {
+            "resolved": resolved, "reopened": reopened, "success": success, "hours_to_resolve": hours_to_resolve,
+        }.items() if v is not None}
+        if not outcome:
+            raise ValueError("Give at least one outcome.")
+        return self._call("POST", self._p(name, "cases", case_id, "outcome"), outcome)
+
+    def erase_case(self, name: str, case_id: str) -> Dict[str, Any]:
+        """Erases a case's content everywhere it lives (approver key). The decision record stays for audit."""
+        return self._call("POST", self._p(name, "cases", case_id, "erase"))
+
+    def import_cases(
+        self, name: str, cases: List[Dict[str, Any]], use_llm: bool = False, batch_size: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Imports cases your team decided before CDM (approver key), in batches of up to 200 (20 with use_llm).
+
+        Each case: text, action, operator_id, and optionally records, decided_at (Unix seconds), note, facts,
+        outcome, external_id and training_allowed. Give every case an external_id: then running the import again,
+        after a failure part-way, skips what already arrived. Each batch is all or nothing; on a failure the error's
+        detail says which cases were wrong and how many were imported before it."""
+        size = batch_size or (20 if use_llm else 200)
+        total: Dict[str, Any] = {"imported": 0, "skipped_already_imported": [], "cases": []}
+        for start in range(0, len(cases), size):
+            try:
+                got = self._call("POST", self._p(name, "cases", "import"), {"cases": cases[start:start + size], "use_llm": use_llm})
+            except CDMError as e:
+                raise CDMError(
+                    f"Import stopped at case {start}: {e} ({total['imported']} imported before it; "
+                    "fix the problem and run the import again)", e.status_code,
+                    {"failed_from": start, "imported_before": total["imported"], "problem": e.detail},
+                ) from e
+            total["imported"] += got["imported"]
+            total["skipped_already_imported"] += got["skipped_already_imported"]
+            total["cases"] += got["cases"]
+        return total
+
+    # Measuring and learning: all of it advises only
+    def stats(self, name: str) -> Dict[str, Any]:
+        return self._call("GET", self._p(name, "stats"))
+
+    def autonomy(self, name: str) -> Dict[str, Any]:
+        return self._call("GET", self._p(name, "autonomy"))
+
+    def network(self, name: str) -> Dict[str, Any]:
+        """The workflow's decision network: version, how it did on unseen cases, and retraining."""
+        return self._call("GET", self._p(name, "neural"))
+
+    def train_network(self, name: str) -> Dict[str, Any]:
+        """Trains the decision network (approver key). It scores in shadow; it never changes a proposal."""
+        return self._call("POST", self._p(name, "neural", "train"))
+
+    def turn_off_network(self, name: str) -> Dict[str, Any]:
+        return self._call("DELETE", self._p(name, "neural"))
+
+    def world_model(self, name: str) -> Dict[str, Any]:
+        """What the world model learned about the outcomes that follow each action."""
+        return self._call("GET", self._p(name, "world-model"))

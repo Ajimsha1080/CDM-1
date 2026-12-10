@@ -172,6 +172,60 @@ class HumanDecisionStore:
             )
         return case
 
+    def existing_external_ids(self, tenant_id: str, workflow: str, external_ids: List[str]) -> Dict[str, str]:
+        """Which of these caller references were imported already, erased cases included: {external_id: case_id}."""
+        if not external_ids:
+            return {}
+        found: Dict[str, str] = {}
+        with self._connect() as conn:
+            for start in range(0, len(external_ids), 500):
+                chunk = external_ids[start:start + 500]
+                rows = conn.execute(
+                    "SELECT case_id, json_extract(details_json, '$.external_id') AS ref FROM human_cases "
+                    f"WHERE tenant_id = ? AND workflow = ? AND json_extract(details_json, '$.external_id') IN ({','.join('?' * len(chunk))});",
+                    (tenant_id, workflow, *chunk),
+                ).fetchall()
+                found.update({r["ref"]: r["case_id"] for r in rows})
+        return found
+
+    def import_decided(self, tenant_id: str, workflow: str, items: List[Dict[str, Any]]) -> List[HumanCase]:
+        """Stores already-decided past cases in one transaction: all of them, or none.
+
+        Each item: text, details, assessment, proposed_action, training_allowed, human_action, reviewer, decided_at,
+        and optionally note, reviewed_facts and outcome. The case is created and decided at decided_at, so training,
+        which keeps the newest cases for testing, sees history in its real order."""
+        now = time.time()
+        made: List[HumanCase] = []
+        with self._connect() as conn:
+            for item in items:
+                reviewed = item.get("reviewed_facts")
+                if reviewed is not None and not set(reviewed.values()) <= {"yes", "no", "unknown"}:
+                    raise ValueError("Reviewed answers must be 'yes', 'no' or 'unknown'.")
+                at = float(item["decided_at"])
+                case_id = f"case_{uuid.uuid4().hex}"
+                allowed = bool(item["training_allowed"]) and not tenant_id.startswith(SYNTHETIC_TENANT_PREFIX)
+                outcome = item.get("outcome") or None
+                conn.execute(
+                    """
+                    INSERT INTO human_cases (case_id, tenant_id, workflow, text, details_json, assessment_json,
+                        proposed_action, training_allowed, created_at, status, human_action, reviewer, note, decided_at,
+                        outcome_json, reviewed_facts_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'decided', ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        case_id, tenant_id, workflow, item["text"], json.dumps(item["details"]), json.dumps(item["assessment"]),
+                        item["proposed_action"], int(allowed), at, item["human_action"], item["reviewer"], item.get("note"),
+                        at, json.dumps(outcome) if outcome else None, json.dumps(reviewed) if reviewed else None,
+                    ),
+                )
+                if outcome:
+                    conn.execute(
+                        "INSERT INTO human_case_outcomes VALUES (?, ?, ?, ?, ?);",
+                        (tenant_id, case_id, json.dumps(outcome), item["reviewer"], now),
+                    )
+                made.append(case_id)
+        return [c for c in (self.get(tenant_id, i) for i in made) if c is not None]
+
     def get(self, tenant_id: str, case_id: str) -> Optional[HumanCase]:
         with self._connect() as conn:
             row = conn.execute(
@@ -273,6 +327,9 @@ class HumanDecisionStore:
             params.append(workflow)
         with self._connect() as conn:
             rows = conn.execute(query + ";", params).fetchall()
+        # Imported history is left out: agreement, and the autonomy built on it, is earned only by live use
+        imported = [r for r in rows if json.loads(r["assessment_json"]).get("imported")]
+        rows = [r for r in rows if not json.loads(r["assessment_json"]).get("imported")]
         decided = [r for r in rows if r["status"] == "decided"]
         judged = [r for r in decided if r["proposed_action"] not in ("act_human_review", "human_review")]
         agreed = sum(r["proposed_action"] == r["human_action"] for r in judged)
@@ -296,6 +353,7 @@ class HumanDecisionStore:
             "ai_facts_checked": checked,
             "ai_facts_confirmed": confirmed,
             "ai_fact_accuracy": round(confirmed / checked, 4) if checked else None,
+            "imported": len(imported),
         }
 
     def outcome_fingerprint(self, tenant_id: str, workflow: str) -> Tuple[int, float, int, float]:
@@ -325,8 +383,11 @@ class HumanDecisionStore:
         case = self.get(tenant_id, case_id)
         if case is None or case.erased_at is not None:
             return case
-        kept_details = {k: case.details[k] for k in ("actions", "pack_version") if k in case.details}
+        # external_id stays so that importing the same history again cannot bring the erased content back
+        kept_details = {k: case.details[k] for k in ("actions", "pack_version", "external_id") if k in case.details}
         kept_assessment = {"erased": True, "injection_signals": case.assessment.get("injection_signals") or []}
+        if case.assessment.get("imported"):
+            kept_assessment["imported"] = True
         with self._connect() as conn:
             conn.execute(
                 """

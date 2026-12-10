@@ -53,6 +53,7 @@
 1. **Default Credentials and Secret Keys**:
    - In production mode (`CDM_ENV=production`), the application strictly refuses to start if default development keys (`dev_secret_key_...`) or unseeded HMAC signing keys are detected.
    - Operators must generate cryptographically strong keys using `scripts/create_api_key.py`.
+   - The rate limit (120 requests a minute unless a key is created with `--rpm`) is counted per tenant, so all of a team's reviewers and systems share it; the playground makes several requests per click. For a team, create keys with a higher `--rpm`. Bulk loading should use `/v1/workflows/{name}/cases/import` (200 cases per request), not one request per case.
 
 2. **Network Perimeter**:
    - While CDM-1 provides authenticated bearer token validation, tenant isolation, and durable rate limiting, deploying behind an enterprise reverse proxy or API Gateway (e.g., NGINX, Cloudflare, AWS ALB) with TLS termination is strongly advised for public-facing deployments.

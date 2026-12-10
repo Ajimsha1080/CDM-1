@@ -57,6 +57,40 @@ class OutcomeRequest(BaseModel):
     hours_to_resolve: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
 
 
+MAX_IMPORT = 200
+MAX_IMPORT_WITH_LLM = 20
+
+
+class ImportedCase(BaseModel):
+    """A case your team already decided, from before CDM."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(..., min_length=1, max_length=8192, description="The message, without personal details")
+    records: Dict[str, Any] = Field(default_factory=dict)
+    action: str = Field(..., max_length=48, description="What your team decided: one of the workflow's actions")
+    operator_id: str = Field(..., min_length=1, max_length=128, description="Who decided")
+    decided_at: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False, description="When, in Unix seconds")
+    note: Optional[str] = Field(default=None, max_length=2048)
+    facts: Optional[Dict[str, Answer]] = Field(default=None, description="The reviewer's answers: all questions, or none")
+    outcome: Optional[OutcomeRequest] = None
+    external_id: Optional[str] = Field(
+        default=None, min_length=1, max_length=128,
+        description="Your own reference for the case (not a person's name or details); importing it again skips it",
+    )
+    training_allowed: bool = False
+
+
+class ImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cases: List[ImportedCase] = Field(..., min_length=1, max_length=MAX_IMPORT)
+    use_llm: bool = Field(
+        default=False,
+        description=f"Read each message with this tenant's LLM, as live cases are (at most {MAX_IMPORT_WITH_LLM} cases per request)",
+    )
+
+
 class LabelledMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -244,6 +278,80 @@ def build_workflow_router(
             latency_ms=(time.perf_counter() - started) * 1000.0, status_code=200,
         )
         return case
+
+    @router.post("/{name}/cases/import")
+    def import_cases(req: ImportRequest, name: str = WorkflowName, tenant: Dict[str, Any] = Depends(authenticate)):
+        """Imports cases your team decided before CDM, with their outcomes, so learning can start from your history.
+
+        Each case gets what CDM's rules would have proposed, then your team's decision. Imported cases are marked
+        and left out of the agreement figures that autonomy is earned on: only live use earns it. All cases are
+        imported, or none; cases whose external_id was imported before (even if erased since) are skipped."""
+        require(tenant, "approver")
+        started = time.perf_counter()
+        tenant_id = tenant["tenant_id"]
+        version, pack = pack_or_404(tenant_id, name)
+        if req.use_llm and len(req.cases) > MAX_IMPORT_WITH_LLM:
+            raise HTTPException(status_code=422, detail=f"With use_llm, send at most {MAX_IMPORT_WITH_LLM} cases per request.")
+        llm = get_llm(tenant_id) if req.use_llm else None
+        if req.use_llm and llm is None:
+            raise HTTPException(status_code=409, detail="No LLM is in use for this tenant; import without use_llm.")
+        refs = [c.external_id for c in req.cases if c.external_id]
+        if len(refs) != len(set(refs)):
+            raise HTTPException(status_code=422, detail="Each external_id may appear only once per request.")
+        already = store.existing_external_ids(tenant_id, name, refs)
+        policy = policy_for(tenant_id, pack)
+        now = time.time()
+        problems: List[str] = []
+        items: List[Dict[str, Any]] = []
+        for i, c in enumerate(req.cases):
+            if c.external_id and c.external_id in already:
+                continue
+            if c.action not in pack.final_actions:
+                problems.append(f"case {i}: choose one of {pack.final_actions}")
+                continue
+            if c.facts is not None and set(c.facts) != set(pack.questions):
+                problems.append(f"case {i}: give an answer for each of {sorted(pack.questions)}, or none")
+                continue
+            if c.decided_at is not None and c.decided_at > now:
+                problems.append(f"case {i}: decided_at is in the future")
+                continue
+            try:
+                records = pack.check_records(c.records)
+                assessment = assess_case(pack, c.text, records, policy, tenant_id, None, llm)
+            except ValueError as e:
+                problems.append(f"case {i}: {e}")
+                continue
+            details = {"records": records, "policy": policy, "pack_version": version, "actions": pack.final_actions}
+            if c.external_id:
+                details["external_id"] = c.external_id
+            outcome = c.outcome.model_dump(exclude_none=True) if c.outcome else None
+            items.append({
+                "text": c.text, "details": details,
+                "assessment": {**assessment.model_copy(update={"pack_version": version}).model_dump(mode="json"), "imported": True},
+                "proposed_action": assessment.action, "training_allowed": c.training_allowed,
+                "human_action": c.action, "reviewer": f"{c.operator_id}@import:key:{tenant.get('key_id', 'unknown')}",
+                "decided_at": c.decided_at if c.decided_at is not None else now + i * 1e-6,
+                "note": c.note, "reviewed_facts": {k: v.value for k, v in c.facts.items()} if c.facts else None,
+                "outcome": outcome or None,
+            })
+        if problems:
+            raise HTTPException(status_code=422, detail={"imported": 0, "problems": problems[:50]})
+        made = store.import_decided(tenant_id, name, items) if items else []
+        if made and retrainer is not None:  # a network in use relearns once enough new history arrived
+            retrainer.maybe_start(tenant_id, name, lambda: store.trainable(tenant_id, workflow=name), encoders())
+        record_usage(
+            tenant_id=tenant_id, endpoint=f"/v1/workflows/{name}/cases/import", task=f"workflow:{name}",
+            latency_ms=(time.perf_counter() - started) * 1000.0, status_code=200,
+        )
+        return {
+            "imported": len(made),
+            "skipped_already_imported": sorted(already),
+            "cases": [
+                {"case_id": m.case_id, "external_id": m.details.get("external_id"), "proposed_action": m.proposed_action,
+                 "human_action": m.human_action}
+                for m in made
+            ],
+        }
 
     @router.get("/{name}/cases", response_model=List[HumanCase])
     def list_cases(

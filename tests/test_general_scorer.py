@@ -40,6 +40,11 @@ def _texts(n, seed=0):
 
 @pytest.fixture
 def client(tmp_path):
+    return make_client(tmp_path)
+
+
+def make_client(tmp_path):
+    """The workflow API for tenant 'a' as an approver, with the loan and access example packs saved."""
     who = {"tenant_id": "a", "role": "approver", "key_id": "k1"}
     db = str(tmp_path / "h.db")
     store, packs, scorers = HumanDecisionStore(db), PackStore(db), ScorerStore(db)

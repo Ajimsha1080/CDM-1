@@ -21,7 +21,7 @@ from cdm.learning.general_scorer import (
 )
 from cdm.learning.human_decisions import AlreadyDecided, HumanCase, HumanDecisionStore
 from cdm.learning.outcomes import expected_outcomes
-from cdm.learning.pilot_report import build_report
+from cdm.learning.pilot_report import build_report, live_cases
 from cdm.workflows.llm_check import MAX_EXAMPLES, check_llm
 from cdm.workflows.pack_store import PackStore
 from cdm.workflows.packs import (
@@ -577,8 +577,10 @@ def build_workflow_router(
         tenant_id = tenant["tenant_id"]
         version, pack = pack_or_404(tenant_id, name)
         cases = store.list(tenant_id, limit=REPORT_MAX_CASES, workflow=name)
-        report = build_report(cases, weeks=weeks)
-        live = [c for c in cases if c.status == "decided" and not c.assessment.get("imported")]
+        now = time.time()
+        report = build_report(cases, weeks=weeks, now=now)
+        # The plan check covers the same period as the rest of the report
+        live = [c for c in live_cases(cases, weeks, now) if c.status == "decided"]
         in_use = scorers.latest(tenant_id, name) if scorers is not None else None
         level = autonomy(store.stats(tenant_id, name), current_llm_check(tenant_id, name), get_llm(tenant_id) is not None)
         return {

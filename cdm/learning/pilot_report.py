@@ -42,8 +42,7 @@ def _network(cases: Sequence[Any]) -> Dict[str, Any]:
     out = {
         "cases": len(scored),
         "network_agreement": _rate(sum(map(hit, scored)), len(scored)),
-        # Counts each case the rules sent to a person without a proposal as not matching: use the split below
-        "rules_agreement": _rate(sum(c.proposed_action == c.human_action for c in scored), len(scored)),
+        # No rules figure over all these cases: the rules propose nothing on an escalation, which is not a miss
         "enough": len(scored) >= ENOUGH,
         # Where the rules proposed an answer: the network and the rules, on exactly those cases
         "where_rules_proposed": {
@@ -152,12 +151,19 @@ def _minutes(cases: Sequence[Any]) -> Optional[Dict[str, Any]]:
     }
 
 
+def live_cases(cases: Sequence[Any], weeks: Optional[int] = None, now: Optional[float] = None) -> List[Any]:
+    """The cases a report counts: live ones (never imported history), and with weeks, only those that arrived in the
+    last so many weeks. Every part of a report uses this, so all its figures cover the same cases."""
+    now = time.time() if now is None else now
+    since = now - weeks * WEEK if weeks else None
+    return [c for c in cases if not c.assessment.get("imported") and (since is None or c.created_at >= since)]
+
+
 def build_report(cases: Sequence[Any], weeks: Optional[int] = None, now: Optional[float] = None) -> Dict[str, Any]:
     """The report for one workflow's cases. weeks: only cases that arrived in the last so many weeks."""
     now = time.time() if now is None else now
-    since = now - weeks * WEEK if weeks else None
     imported = [c for c in cases if c.assessment.get("imported")]
-    live = [c for c in cases if not c.assessment.get("imported") and (since is None or c.created_at >= since)]
+    live = live_cases(cases, weeks, now)
     decided = [c for c in live if c.status == "decided"]
     with_outcome = [c for c in decided if c.outcome]
 
@@ -175,7 +181,7 @@ def build_report(cases: Sequence[Any], weeks: Optional[int] = None, now: Optiona
             "decided": len(done),
             "outcomes_recorded": sum(bool(c.outcome) for c in done),
             "rules_agreement": _agreement(done)["rate"],
-            "network": {k: v for k, v in _network(done).items() if k in ("cases", "network_agreement", "rules_agreement")},
+            "network": {k: v for k, v in _network(done).items() if k in ("cases", "network_agreement")},
         })
 
     return {

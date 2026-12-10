@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import sqlite3
 import time
 from types import SimpleNamespace
 
@@ -54,6 +55,8 @@ def test_every_figure_is_counted_on_live_cases_with_its_number_of_cases():
     assert r["network"]["where_rules_proposed"] == {"cases": 10, "network_agreement": 0.9, "rules_agreement": 0.6, "enough": False}
     assert r["network"]["where_rules_escalated"] == {"cases": 1, "rate": 1.0, "enough": False}
     assert r["network"]["cases"] == 11 and r["network"]["network_agreement"] == round(10 / 11, 4)
+    # No rules figure over every scored case: it would count the escalation as a rules miss
+    assert "rules_agreement" not in r["network"] and "rules_agreement" not in r["by_week"][0]["network"]
     assert r["time_to_decision"]["median_minutes"] == 30.0
 
 
@@ -131,6 +134,31 @@ def test_the_report_from_a_real_pilot_run_through_the_api(client):
     for line in ("# Pilot report: loan_hardship", "| Live cases | 13 (12 decided, 1 waiting) |", "Imported past cases | 60",
                  "## Did the world model's predictions come true?", "| resolved | 12 |", "## Week by week", "too few cases to judge"):
         assert line in text, line
+
+
+def test_every_section_covers_the_weeks_asked_for_the_goal_included(client, tmp_path):
+    past = time.time() - 86400 * 200  # history with outcomes, so new cases carry a plan for the goal
+    history = [{"text": t, "records": FULL, "facts": YES, "action": a, "operator_id": "sam", "decided_at": past + 3600 * i,
+                "outcome": {"resolved": a == "offer_payment_plan", "reopened": False}, "training_allowed": True}
+               for i, (t, a) in enumerate(_texts(60))]
+    assert client.post("/v1/workflows/loan_hardship/cases/import", json={"cases": history}).status_code == 200
+    for text, action in _texts(12, seed=5):
+        case = client.post("/v1/workflows/loan_hardship/cases", json={"text": text, "records": FULL, "facts": YES}).json()
+        client.post(f"/v1/workflows/loan_hardship/cases/{case['case_id']}/decision", json={"action": action, "operator_id": "jo"})
+        client.post(f"/v1/workflows/loan_hardship/cases/{case['case_id']}/outcome", json={"resolved": True, "reopened": False})
+    # Five of these cases arrived a month ago
+    with sqlite3.connect(str(tmp_path / "h.db")) as db:
+        old = [row[0] for row in db.execute("SELECT case_id FROM human_cases WHERE created_at > ? ORDER BY created_at LIMIT 5",
+                                                (time.time() - DAY,))]
+        db.executemany("UPDATE human_cases SET created_at = created_at - ? WHERE case_id = ?", [(30 * DAY, c) for c in old])
+
+    def planned(r):
+        return r["plan_check"]["followed"]["cases"] + r["plan_check"]["not_followed"]["cases"]
+
+    every = client.get("/v1/workflows/loan_hardship/report").json()
+    recent = client.get("/v1/workflows/loan_hardship/report?weeks=1").json()
+    assert every["volume"]["decided"] == 12 and planned(every) == 12
+    assert recent["volume"]["decided"] == 7 and planned(recent) == 7
 
 
 def test_an_empty_workflow_still_gets_a_readable_report(client):

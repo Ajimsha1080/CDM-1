@@ -107,3 +107,22 @@ def test_an_unfamiliar_case_shows_the_closest_past_cases_and_what_followed(store
     assert first["decided"] == PLAN and first["outcome"]["resolved"] is True
     assert first["facts"]["hardship_stated"] == "yes" and first["records"]["balance"] == 1200.0
     assert [c["distance"] for c in odd["nearest_cases"]] == sorted(c["distance"] for c in odd["nearest_cases"])
+
+
+def test_where_nothing_reads_the_facts_unknown_facts_alone_do_not_make_a_case_unfamiliar(store):
+    """With no LLM every case lacks its facts: found on real complaints, where this flagged all 1,000 live cases."""
+    unknown = _facts("unknown", "unknown", disputes="unknown")
+    for i in range(40):
+        _add(store, PLAN if i % 2 else DECLINE, unknown, {"resolved": i % 3 == 0})
+    check = _model(store).familiarity(unknown, RECORDS)
+    assert check["unknown_facts"] == sorted(unknown) and check["unfamiliar"] is False and check["reasons"] == []
+    # Still unfamiliar when it is also far from every past case
+    far = _model(store).familiarity(unknown, {**RECORDS, "balance": 900000.0})
+    assert far["unfamiliar"] is True and len(far["reasons"]) == 1 and "Farther" in far["reasons"][0]
+
+
+def test_unknown_facts_still_count_where_past_cases_had_them(store):
+    for i in range(40):
+        _add(store, PLAN, _facts("yes", "yes" if i % 2 else "no"), {"resolved": i % 2 == 1})
+    vague = _model(store).familiarity(_facts("yes", "unknown", disputes="unknown"), RECORDS)
+    assert vague["unfamiliar"] is True and "more than on 99% of past cases" in vague["reasons"][0]

@@ -16,7 +16,8 @@ It is honest about what it knows:
 - With enough cases a small neural network challenges the case model on the same held-out cases, and replaces it only
   if it beats it in at least 99% of resamples too; the report says which model is used and why.
 - For each new case it also says whether past cases are a guide to it at all: a case far from every past decided case,
-  or with most facts unknown, is marked unfamiliar.
+  or with most facts unknown when past cases mostly had them, is marked unfamiliar. Where nothing reads the facts (no
+  LLM), every case lacks them, so that alone does not count.
 - With a text encoder on, both also read the message: its meaning, reduced to a few numbers learned from this
   workflow's past messages. Without one they read facts and records only.
 - Workflows with many cases rebuild in the background: until the new model is ready, the previous one answers and
@@ -422,8 +423,13 @@ class _Familiarity:
         self.n = len(states)
         self.limit: Optional[float] = None
         self.index: Any = None
+        self.unknown_limit: Optional[float] = None
         if self.n < MIN_CASES:
             return
+        # How many facts past cases usually lacked: where nothing reads the facts (no LLM, no reviewer answers) all are
+        # unknown on every case, and that alone must not make every new case unfamiliar
+        unknown_counts = [self._unknown_count(s[0]) for s in states]
+        self.unknown_limit = float(np.quantile(unknown_counts, FAMILIAR_SHARE))
         X = np.array([features.state(*s) for s in states], dtype=np.float64)
         self.index = NearestNeighbors(n_neighbors=2).fit(X)
         # Each past case's distance to its nearest other past case: what "usual" looks like for this workflow
@@ -435,7 +441,13 @@ class _Familiarity:
         out: Dict[str, Any] = {"compared_with": self.n, "unknown_facts": unknown, "used_for_decision": False, "note": self.NOTE}
         reasons = []
         if self.features.questions and len(unknown) * 2 > len(self.features.questions):
-            reasons.append(f"{len(unknown)} of {len(self.features.questions)} facts are unknown.")
+            if self.index is None:
+                reasons.append(f"{len(unknown)} of {len(self.features.questions)} facts are unknown.")
+            elif len(unknown) > self.unknown_limit:
+                reasons.append(
+                    f"{len(unknown)} of {len(self.features.questions)} facts are unknown, more than on "
+                    f"{FAMILIAR_SHARE:.0%} of past cases."
+                )
         if self.index is None:
             reasons.append(f"Only {self.n} past decided cases; at least {MIN_CASES} are needed to judge.")
         else:
@@ -453,6 +465,9 @@ class _Familiarity:
         out["unfamiliar"] = bool(reasons)
         out["reasons"] = reasons
         return out
+
+    def _unknown_count(self, facts: Dict[str, str]) -> int:
+        return sum(str(facts.get(q, "unknown")) not in ("yes", "no") for q in self.features.questions)
 
     def summary(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {"compared_with": self.n, "usual_limit": None if self.limit is None else round(self.limit, 4)}

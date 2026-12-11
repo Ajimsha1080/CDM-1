@@ -176,19 +176,44 @@ def test_automatic_retry_of_malformed_llm_output(temp_loop_env):
     # First response is malformed JSON, second response is valid JSON
     malformed = "NOT JSON AT ALL {{{ bad syntax"
     valid = {
-        "tool": "complete_task",
-        "arguments": {},
+        "tool": "read_file",
+        "arguments": {"path": "notes.txt"},
         "reason": "recovered after retry",
-        "claim_goal_met": True,
+        "claim_goal_met": False,
     }
-    llm = MockLoopLLM(responses=[malformed, valid])
+    done = {"tool": "complete_task", "arguments": {}, "reason": "done", "claim_goal_met": True}
+    with open(os.path.join(tmpdir, "notes.txt"), "w", encoding="utf-8") as f:
+        f.write("notes\n")
+    llm = MockLoopLLM(responses=[malformed, valid, done])
     loop = AgentControlLoop(llm_provider=llm, store=store, sandbox_root=tmpdir)
 
     run = loop.create_run(goal="Test retry", task_description="Test malformed retry")
     run = loop.step(run.run_id)
 
-    # LLM should have been called twice (1 initial + 1 retry)
+    # LLM should have been called twice (1 initial + 1 retry), and the recovered action run
     assert llm.call_count == 2
+    assert run.history[-1]["tool"] == "read_file" and run.history[-1]["success"] is True
+    # A task can be declared done once a step has succeeded
+    run = loop.step(run.run_id)
+    assert run.status == "completed"
+
+
+def test_a_task_cannot_be_declared_done_before_any_step_succeeds(temp_loop_env):
+    """Asked to fix a real bug, an LLM declared the task done as its first step; the run was reported completed."""
+    tmpdir, store = temp_loop_env
+    done = {"tool": "complete_task", "arguments": {}, "reason": "done", "claim_goal_met": True}
+    with open(os.path.join(tmpdir, "notes.txt"), "w", encoding="utf-8") as f:
+        f.write("notes\n")
+    read = {"tool": "read_file", "arguments": {"path": "notes.txt"}, "reason": "check", "claim_goal_met": False}
+    llm = MockLoopLLM(responses=[done, read, done])
+    loop = AgentControlLoop(llm_provider=llm, store=store, sandbox_root=tmpdir)
+
+    run = loop.create_run(goal="Fix the bug", task_description="Fix the discount bug")
+    run = loop.step(run.run_id)
+    assert run.status != "completed"
+    assert run.history[-1]["gate_decision"] == "rejected" and "No step has succeeded yet" in run.history[-1]["error"]
+    run = loop.step(run.run_id)  # does the work
+    run = loop.step(run.run_id)  # then may declare it done
     assert run.status == "completed"
 
 

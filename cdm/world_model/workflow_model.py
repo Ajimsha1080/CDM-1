@@ -123,6 +123,7 @@ class _Features:
         self.questions = sorted(pack.questions)
         self.numbers = sorted(n for n, spec in pack.records.items() if spec.type in ("number", "integer"))
         self.flags = sorted(n for n, spec in pack.records.items() if spec.type == "boolean")
+        self.texts = sorted(n for n, spec in pack.records.items() if spec.type == "text")
         self.actions = list(pack.final_actions)
         self.scale: Dict[str, Tuple[float, float]] = {}
         for name in self.numbers:
@@ -454,8 +455,21 @@ class _Familiarity:
         self.limit: Optional[float] = None
         self.index: Any = None
         self.unknown_limit: Optional[float] = None
+        # Text records whose values repeat, like a product name: a value no past case had is a new kind of case. On
+        # 39 real complaints about products the history never had, only 1 was flagged without this.
+        self.categories: Dict[str, Dict[str, int]] = {}
         if self.n < MIN_CASES:
             return
+        for name in getattr(features, "texts", []):
+            counts: Dict[str, int] = {}
+            for _, records, _ in states:
+                value = _category(records.get(name))
+                if value is not None:
+                    counts[value] = counts.get(value, 0) + 1
+            seen = sum(counts.values())
+            # Categories, not free text, when fewer past cases than the usual share had a value no other case had
+            if seen >= MIN_CASES and sum(1 for c in counts.values() if c == 1) <= (1 - FAMILIAR_SHARE) * seen:
+                self.categories[name] = counts
         # How many facts past cases usually lacked: where nothing reads the facts (no LLM, no reviewer answers) all are
         # unknown on every case, and that alone must not make every new case unfamiliar
         unknown_counts = [self._unknown_count(s[0]) for s in states]
@@ -478,6 +492,10 @@ class _Familiarity:
                     f"{len(unknown)} of {len(self.features.questions)} facts are unknown, more than on "
                     f"{FAMILIAR_SHARE:.0%} of past cases."
                 )
+        for name, counts in self.categories.items():
+            value = _category(records.get(name))
+            if value is not None and value not in counts:
+                reasons.append(f"{name} '{str(records.get(name)).strip()}' was never seen in the {sum(counts.values())} past cases.")
         if self.index is None:
             reasons.append(f"Only {self.n} past decided cases; at least {MIN_CASES} are needed to judge.")
         else:
@@ -504,6 +522,12 @@ class _Familiarity:
         if self.index is None:
             out["reason"] = f"Needs at least {MIN_CASES} past decided cases; there are {self.n}."
         return out
+
+
+def _category(value: Any) -> Optional[str]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return " ".join(value.lower().split())
 
 
 def _known(value: Any, kind: str) -> bool:

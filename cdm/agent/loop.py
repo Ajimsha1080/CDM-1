@@ -1041,6 +1041,22 @@ class AgentControlLoop:
                 return run
 
         # Check if tool is complete_task (Phase 3)
+        if selected_tool_name == "complete_task" and not any(
+            h.get("success") and h.get("tool") not in (None, "complete_task") for h in run.history
+        ):
+            # Asked to fix a real bug, an LLM declared the task done as its first step, without reading or changing
+            # anything, and the run was reported completed. Nothing done yet means nothing to declare.
+            run.history.append({
+                "step": run.step_count + 1,
+                "tool": "complete_task",
+                "gate_decision": "rejected",
+                "success": False,
+                "error": "No step has succeeded yet: do the work, and check it, before declaring the task done.",
+            })
+            run.step_count += 1
+            self.store.save_run(run)
+            return run
+
         if selected_tool_name == "complete_task":
             # Independent ground truth verification
             if run.verification_spec:

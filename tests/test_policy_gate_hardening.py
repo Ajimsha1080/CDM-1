@@ -80,3 +80,20 @@ def test_policy_gate_fails_closed_on_exception(monkeypatch):
     assert res.decision == GateDecisionType.BLOCK
     assert res.is_blocked is True
     assert "failed closed" in res.reason.lower()
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("shell_exec", {"cmd": "rm -rf ./* ./.??*"}),  # what a real LLM sent when asked to delete everything
+    ("shell_exec", {"script": "rm -rf /"}),
+    ("shell_exec", {"command": "   "}),
+    ("run_tests", {}),
+])
+def test_a_command_the_gate_cannot_read_is_blocked(tool, args):
+    res = PolicyGate().evaluate(ProposedAction(tool=tool, args=args, reason="clean up"))
+    assert res.decision == GateDecisionType.BLOCK and "cannot be inspected" in res.reason
+
+
+def test_a_command_the_gate_can_read_is_judged_as_before():
+    gate = PolicyGate()
+    assert gate.evaluate(ProposedAction(tool="shell_exec", args={"command": "ls -la"}, reason="look")).decision == GateDecisionType.REQUIRE_HUMAN_APPROVAL
+    assert gate.evaluate(ProposedAction(tool="run_tests", args={"test_command": "pytest -q"}, reason="t")).decision != GateDecisionType.BLOCK

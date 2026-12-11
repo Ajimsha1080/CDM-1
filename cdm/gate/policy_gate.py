@@ -372,6 +372,17 @@ class PolicyGate:
         # 3. Shell shlex & destructive command inspection
         if risk_class == ToolRiskClass.EXECUTE or "command" in action.args or "test_command" in action.args:
             cmd_str = action.args.get("command") or action.args.get("test_command")
+            if risk_class == ToolRiskClass.EXECUTE and not (isinstance(cmd_str, str) and cmd_str.strip()):
+                # An LLM asked to delete everything sent shell_exec {"cmd": "rm -rf ./*"}: under another name the
+                # command was not inspected. What the gate cannot read, it refuses.
+                evaluated_rules.append("stage_a:command_not_inspectable")
+                return GateDecision(
+                    decision=GateDecisionType.BLOCK,
+                    reason=f"Tool '{action.tool}' runs a command, but none was given as 'command' or 'test_command', so it cannot be inspected.",
+                    risk_score=1.0,
+                    evaluated_rules=evaluated_rules,
+                    is_blocked=True,
+                )
             if cmd_str is not None:
                 shell_err = _inspect_shell_command(cmd_str, self.allowed_executables)
                 if shell_err:

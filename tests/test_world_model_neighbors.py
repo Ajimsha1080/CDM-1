@@ -126,3 +126,33 @@ def test_unknown_facts_still_count_where_past_cases_had_them(store):
         _add(store, PLAN, _facts("yes", "yes" if i % 2 else "no"), {"resolved": i % 2 == 1})
     vague = _model(store).familiarity(_facts("yes", "unknown", disputes="unknown"), RECORDS)
     assert vague["unfamiliar"] is True and "more than on 99% of past cases" in vague["reasons"][0]
+
+
+def _with_product():
+    pack = LOAN.model_dump(by_alias=True, exclude_none=True)
+    pack["records"] = {**pack["records"], "product": {"type": "text"}, "notes": {"type": "text"}}
+    return type(LOAN).model_validate(pack)
+
+
+def test_a_product_no_past_case_had_makes_a_case_unfamiliar(store):
+    """On 39 real complaints about products the history never had, only 1 was flagged: text records were not read."""
+    products = ["Mortgage", "Credit card", "Debt collection"]
+    for i in range(60):
+        records = {**RECORDS, "product": products[i % 3], "notes": f"call note {i}"}  # notes: every one different
+        _add(store, PLAN, _facts("yes", "yes"), {"resolved": True}, records=records)
+    model = WorkflowWorldModel(_with_product(), store.trainable("a", workflow="loan_hardship"))
+    usual = model.familiarity(_facts("yes", "yes"), {**RECORDS, "product": "credit  CARD", "notes": "a new note"})
+    assert usual["unfamiliar"] is False  # a known product, however written; a new free-text note is normal
+    new = model.familiarity(_facts("yes", "yes"), {**RECORDS, "product": "Student loan", "notes": "x"})
+    assert new["unfamiliar"] is True
+    assert new["reasons"] == ["product 'Student loan' was never seen in the 60 past cases."]
+    assert len(new["nearest_cases"]) == NEAREST_SHOWN
+
+
+def test_a_text_record_where_values_rarely_repeat_is_not_treated_as_categories(store):
+    for i in range(60):
+        # Mostly repeated values, but more than 1% seen only once: a new value is not unusual there
+        product = ["Mortgage", "Credit card"][i % 2] if i % 10 else f"one-off product {i}"
+        _add(store, PLAN, _facts("yes", "yes"), {"resolved": True}, records={**RECORDS, "product": product})
+    model = WorkflowWorldModel(_with_product(), store.trainable("a", workflow="loan_hardship"))
+    assert model.familiarity(_facts("yes", "yes"), {**RECORDS, "product": "Student loan"})["unfamiliar"] is False

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from cdm.llm.base import BaseLLMProvider, LLMMessage
 from cdm.llm.factory import get_llm_provider
+from cdm.llm.local_provider import NoLLMProvider
 from cdm.cognitive.engine import CognitiveEngine
 from cdm.cognitive.state import GoalNode, Plan
 from cdm.gate.policy_gate import PolicyGate, ProposedAction, GateDecisionType, ToolRiskClass
@@ -671,15 +672,24 @@ class AgentControlLoop:
 
         while attempt <= max_retries:
             attempt += 1
+            llm = None
             try:
-                llm_resp = self.llm_for(run.tenant_id).complete(
+                llm = self.llm_for(run.tenant_id)
+                llm_resp = llm.complete(
                     messages=current_messages, schema=AgentActionProposal, tenant_id=run.tenant_id
                 )
             except Exception as e:
                 # Provider outage: park the run so it can be resumed, keeping any cost already accrued.
                 logger.error(f"Run {run.run_id}: LLM provider failure: {e}")
                 run.status = "paused"
-                run.pending_reason = "LLM provider unavailable; resume the run once it has recovered."
+                if isinstance(llm, NoLLMProvider):
+                    # Nothing will recover on its own: the tenant must add an LLM first.
+                    run.pending_reason = (
+                        "No LLM: this server has none of its own and you have not added yours. "
+                        "Add it under Workflows & LLM (PUT /v1/tenant/llm), then resume the run."
+                    )
+                else:
+                    run.pending_reason = "LLM provider unavailable; resume the run once it has recovered."
                 self.store.save_run(run)
                 return run
             run.accumulated_tokens += (llm_resp.input_tokens + llm_resp.output_tokens)

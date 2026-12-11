@@ -39,7 +39,10 @@ class DocumentKnowledgeRetriever:
         vector_store: Optional[PersistentVectorStore] = None,
         vector_storage_path: Optional[str] = None,
         embedder: Optional[Any] = None,
+        load_demo_documents: bool = True,
     ):
+        """load_demo_documents: index the three built-in demo documents. They are examples, not any
+        organization's policy, so the production server turns them off and answers cite only uploads."""
         self.documents: Dict[str, Dict[str, Any]] = {}
         self.passages: List[DocumentPassage] = []
         self.embedder = embedder
@@ -54,19 +57,20 @@ class DocumentKnowledgeRetriever:
         else:
             self.vector_store = None
 
-        # Populate baseline corporate governance and operational knowledge base
-        self._load_baseline_knowledge()
+        # Built-in demo documents, for development and tests only
+        if load_demo_documents:
+            self._load_baseline_knowledge()
         if initial_documents:
             for d in initial_documents:
                 self.index_document(d)
 
     def _load_baseline_knowledge(self) -> None:
-        """Loads canonical verified operational policies and standard operating procedures."""
+        """Loads three demo documents: made-up examples labeled as such, never a real organization's policy."""
         base_docs = [
             {
                 "doc_id": "DOC-SLA-2026",
-                "title": "Corporate Standard Level Agreement Policy (v2.4)",
-                "source_repository": "Corporate Governance Repository",
+                "title": "Demo: Corporate Service Level Agreement Policy (v2.4)",
+                "source_repository": "Built-in demo document (not your policy)",
                 "version": "2.4.1",
                 "chunks": [
                     "Tier-1 incident response requires initial contact within 4.0 hours and resolution target within 24.0 hours.",
@@ -76,8 +80,8 @@ class DocumentKnowledgeRetriever:
             },
             {
                 "doc_id": "DOC-INFRA-OPS",
-                "title": "Infrastructure Incident Remediation Runbook",
-                "source_repository": "Engineering Operations Manual",
+                "title": "Demo: Infrastructure Incident Remediation Runbook",
+                "source_repository": "Built-in demo document (not your policy)",
                 "version": "3.1.0",
                 "chunks": [
                     "Direct database drop or record deletion actions are strictly prohibited in autonomous execution tiers without executive sign-off.",
@@ -87,8 +91,8 @@ class DocumentKnowledgeRetriever:
             },
             {
                 "doc_id": "DOC-DATA-PRIVACY",
-                "title": "Global Data Protection and Privacy Compliance",
-                "source_repository": "Legal & Privacy Archive",
+                "title": "Demo: Global Data Protection and Privacy Compliance",
+                "source_repository": "Built-in demo document (not your policy)",
                 "version": "4.0.0",
                 "chunks": [
                     "Customer PII including full credit card numbers and passwords must be redacted from operational logs and telemetry traces.",

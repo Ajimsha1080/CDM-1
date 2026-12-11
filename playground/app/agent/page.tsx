@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
+import Link from "next/link";
 import {
   cdmApi,
   AgentRunResponse,
@@ -304,6 +305,22 @@ function AgentRunsContent() {
             </div>
           ) : (
             <div className="space-y-4">
+              {/* Why a run is paused (e.g. no LLM yet, or the tenant's LLM failed) */}
+              {selectedRun.status === "paused" && selectedRun.pending_reason && (
+                <div className="p-4 bg-[#FFFBEB] border border-[#FDE68A] rounded-xl flex items-start gap-3 text-xs shadow-sm">
+                  <AlertTriangle className="w-5 h-5 text-[#92400E] flex-shrink-0 mt-0.5" strokeWidth={1.75} />
+                  <div className="space-y-1">
+                    <h4 className="font-bold text-[#92400E] text-sm">Run paused</h4>
+                    <p className="text-[#B45309] leading-relaxed">{selectedRun.pending_reason}</p>
+                    {selectedRun.pending_reason.startsWith("No LLM") && (
+                      <Link href="/workflows" className="inline-block font-semibold text-[#92400E] underline">
+                        Add your LLM
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Human Approval Alert Banner if paused */}
               {selectedRun.status === "waiting_for_approval" && (
                 <div className="p-4 bg-[#FFFBEB] border border-[#FDE68A] rounded-xl space-y-3 shadow-sm">

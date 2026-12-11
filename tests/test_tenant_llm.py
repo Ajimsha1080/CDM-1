@@ -19,7 +19,7 @@ from cdm.inference.pipeline import CognitiveDecisionModel
 from cdm.learning.human_decisions import HumanDecisionStore
 from cdm.llm import openai_compatible
 from cdm.llm.base import LLMMessage, LLMProviderConfig
-from cdm.llm.local_provider import MockLLMProvider
+from cdm.llm.local_provider import MockLLMProvider, NoLLMProvider
 from cdm.llm.openai_compatible import OpenAICompatibleProvider, check_endpoint
 from cdm.llm.tenant_llm import SecretsKeyMissing, TenantLLMStore, TenantLLMUnavailable, load_secrets_key
 
@@ -287,6 +287,25 @@ def test_agent_run_pauses_rather_than_use_the_servers_llm(loop):
     run = loop.create_run("goal", "task", tenant_id="b")
     assert loop.step(run.run_id).status == "paused"
     assert loop.llm.history == []
+
+
+def test_agent_run_without_any_llm_says_to_add_one(engine, tmp_path):
+    loop = AgentControlLoop(
+        llm_provider=NoLLMProvider(),
+        cognitive_engine=engine,
+        store=AgentStore(str(tmp_path / "agent.db")),
+        audit_manager=AuditTrailManager(str(tmp_path / "audit")),
+        sandbox_root=str(tmp_path / "sandbox"),
+    )
+    run = loop.step(loop.create_run("goal", "task", tenant_id="c").run_id)
+    assert run.status == "paused" and run.step_count == 0
+    assert "you have not added yours" in run.pending_reason and "/v1/tenant/llm" in run.pending_reason
+
+
+def test_agent_run_with_a_broken_tenant_llm_waits_for_it_to_recover(loop):
+    loop.tenant_llm_resolver = _resolver({}, broken={"b"})
+    run = loop.step(loop.create_run("goal", "task", tenant_id="b").run_id)
+    assert run.pending_reason == "LLM provider unavailable; resume the run once it has recovered."
 
 
 def test_refund_reading_uses_the_tenants_llm(tmp_path):

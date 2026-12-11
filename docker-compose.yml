@@ -17,7 +17,9 @@ services:
       - CDM_BOOTSTRAP_API_KEY_HASH=${CDM_BOOTSTRAP_API_KEY_HASH:-}
       - CDM_BOOTSTRAP_TENANT_ID=${CDM_BOOTSTRAP_TENANT_ID:-bootstrap_tenant}
       - CDM_BOOTSTRAP_ROLE=${CDM_BOOTSTRAP_ROLE:-approver}
-      - CDM_LLM_PROVIDER=${CDM_LLM_PROVIDER:-groq}
+      # Default: the server has no LLM of its own; each tenant saves theirs (PUT /v1/tenant/llm, which needs
+      # CDM_SECRETS_KEY below). Set CDM_LLM_PROVIDER=groq and GROQ_API_KEY to give tenants a shared server LLM.
+      - CDM_LLM_PROVIDER=${CDM_LLM_PROVIDER:-none}
       - CDM_LLM_MODEL=${CDM_LLM_MODEL:-openai/gpt-oss-120b}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       # Refuse to start on the scripted mock. With CDM_LLM_PROVIDER=none every tenant brings its own LLM.

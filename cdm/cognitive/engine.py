@@ -157,7 +157,9 @@ class CognitiveEngine:
         self.answer_synthesizer = AnswerSynthesizer(
             retriever=self.external_retriever,
             doc_retriever=DocumentKnowledgeRetriever(
-                embedder=self.memory_embedder if semantic_docs and self.memory_embedder.use_neural else None
+                embedder=self.memory_embedder if semantic_docs and self.memory_embedder.use_neural else None,
+                # Production answers cite only documents a tenant uploaded, never the built-in demo ones
+                load_demo_documents=not self.production_mode,
             ),
         )
 

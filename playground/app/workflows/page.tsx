@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, RefreshCw } from "lucide-react";
-import { Autonomy, CaseOutcome, cdmApi, FactAnswer, RefundCase, TenantLLMStatus, WorkflowSummary } from "../../lib/cdm-api";
+import { Autonomy, CaseOutcome, cdmApi, FactAnswer, RefundCase, RuleCheck, TenantLLMStatus, WorkflowSummary } from "../../lib/cdm-api";
 import { WorkflowLearning } from "../../components/WorkflowLearning";
 
 const LEVEL_LABELS: Record<string, string> = {
@@ -71,6 +71,63 @@ function Advice({ assessment, proposed }: { assessment: RefundCase["assessment"]
         </p>
       )}
     </div>
+  );
+}
+
+/** The saved rules replayed on past decisions: a bad rule shows before it meets a live case. Reads only. */
+function RuleCheckPanel({ name }: { name: string }) {
+  const [check, setCheck] = useState<RuleCheck | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
+  const run = async () => {
+    setRunning(true);
+    setFailed(null);
+    try {
+      setCheck(await cdmApi.checkRules(name));
+    } catch (err) {
+      setFailed(err instanceof Error ? err.message : "The rules could not be checked.");
+    } finally {
+      setRunning(false);
+    }
+  };
+  const base = check?.baseline;
+  return (
+    <section className="p-4 rounded-xl border border-[#E8E5DC] bg-white space-y-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <b className="text-sm">Check the rules on past decisions</b>
+        <button type="button" disabled={running} onClick={run}
+          className="px-3 py-1.5 rounded-lg border border-[#D6D3D1] bg-white font-semibold disabled:opacity-50">
+          {running ? "Checking…" : "Check rules"}
+        </button>
+      </div>
+      <p className="text-[#78716C]">Replays the saved rules on cases people already decided, imported history included. Changes nothing.</p>
+      {failed && <p role="alert" className="text-[#9F1239]">{failed}</p>}
+      {check && check.cases === 0 && <p>No decided cases yet: import past cases or decide some first.</p>}
+      {check && check.cases > 0 && (
+        <div className="space-y-2">
+          <p>
+            On {check.cases} decided cases ({check.imported} imported), the rules proposed what people chose{" "}
+            <b>{percent(check.agreement ?? undefined) || "–"}</b> of the time
+            {base ? <> — always proposing <b>{base.most_common_action}</b> would have matched {percent(base.agreement_where_rules_proposed ?? undefined) || "–"}</> : null}.
+            {check.enough ? "" : " Too few cases to judge."}
+          </p>
+          {check.warnings.map((w) => (
+            <p key={w} role="alert" className="p-2 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]">{w}</p>
+          ))}
+          <table className="w-full text-left">
+            <thead><tr className="text-[#78716C]"><th>Rule</th><th>Proposes</th><th>Fired</th><th>Right when fired</th><th>People chose most</th></tr></thead>
+            <tbody>
+              {check.by_rule.map((r) => (
+                <tr key={String(r.rule)} title={r.reason}>
+                  <td>{r.rule === "default" ? "default" : `#${r.rule}`}</td><td>{r.action}</td><td>{r.fired}</td>
+                  <td>{r.right_when_fired == null ? "–" : percent(r.right_when_fired)}</td><td>{r.people_chose_most ?? "–"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -483,6 +540,8 @@ export default function WorkflowsPage() {
         <WorkflowLearning name={selected} refresh={learned} busy={busy} canAct={!!approverKey.trim()}
           onTrain={trainNetwork} onTurnOff={turnOffNetwork} />
       )}
+
+      {selected && <RuleCheckPanel key={selected} name={selected} />}
     </div>
   );
 }

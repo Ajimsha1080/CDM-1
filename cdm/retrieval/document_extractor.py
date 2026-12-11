@@ -120,12 +120,20 @@ class DocumentExtractor:
                 if current_buf:
                     chunks.append(current_buf)
                 if len(p) > chunk_size:
-                    # Break long paragraphs into sliding windows
+                    # Break long paragraphs into overlapping windows, cut between words: cut inside one, a passage
+                    # began "kflow (their weights..." and was shown to people as an answer
                     start = 0
                     while start < len(p):
-                        end = start + chunk_size
-                        chunks.append(p[start:end])
-                        start = end - overlap
+                        end = min(start + chunk_size, len(p))
+                        if end < len(p):
+                            cut = p.rfind(" ", start + chunk_size // 2, end)
+                            if cut > start:
+                                end = cut
+                        chunks.append(p[start:end].strip())
+                        if end >= len(p):
+                            break
+                        space = p.find(" ", max(start + 1, end - overlap), end)
+                        start = space + 1 if space != -1 else end
                     current_buf = ""
                 else:
                     current_buf = p

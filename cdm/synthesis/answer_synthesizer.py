@@ -254,6 +254,10 @@ class AnswerSynthesizer:
             task=task,
             structured_features=world_state.environment_metrics,
         )
+        # A question the tenant's documents answer is answered from them. Routed as a decision instead, "Which user do
+        # sandboxed commands run as?" got "The recommended action is 'auto_resolve', authorized for execution".
+        if q_type in ("decision", "general") and doc_passages and question.strip().endswith("?"):
+            q_type = "factual"
 
         limitations: List[str] = []
         important_assumptions: List[str] = []

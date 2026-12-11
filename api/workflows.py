@@ -28,6 +28,7 @@ from cdm.workflows.packs import (
     NAME_PATTERN, RESERVED_PACK_NAMES, WorkflowPack, apply_precedents, assess_case, extract_facts, load_pack,
 )
 from cdm.workflows.refund import FACT_QUESTIONS, Answer, extract_facts_with_llm
+from cdm.workflows.rule_check import check_rules
 from cdm.workflows.unfamiliar import review_unfamiliar
 from cdm.world_model.workflow_model import WorldModelCache, plan_check, plan_for_goal
 
@@ -113,6 +114,14 @@ class LabelledMessage(BaseModel):
 
     text: str = Field(..., min_length=1, max_length=8192)
     facts: Dict[str, Answer]
+
+
+class RuleCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pack: Optional[WorkflowPack] = Field(
+        default=None, description="Rules to check before saving them; leave out to check the saved ones",
+    )
 
 
 class LLMCheckRequest(BaseModel):
@@ -565,6 +574,25 @@ def build_workflow_router(
             "goal": pack.goal.model_dump() if pack.goal else None,
             "plan_check": plan_check(pack.goal, store.trainable(tenant_id, workflow=name)),
             "used_for_decision": False,
+        }
+
+    @router.post("/{name}/rules/check")
+    def rule_check(req: Optional[RuleCheckRequest] = None, name: str = WorkflowName,
+                   tenant: Dict[str, Any] = Depends(authenticate)):
+        """Replays the rules, saved or proposed, on the cases people already decided here (imported history
+        included), next to always proposing the most common decision: a bad rule shows before it meets a live case.
+        Changes nothing."""
+        tenant_id = tenant["tenant_id"]
+        version, saved = pack_or_404(tenant_id, name)
+        pack = req.pack if req is not None and req.pack is not None else saved
+        if pack.name != name:
+            raise HTTPException(status_code=422, detail=f"The pack is named '{pack.name}', not '{name}'.")
+        cases = store.list(tenant_id, limit=REPORT_MAX_CASES, workflow=name)
+        return {
+            "workflow": name,
+            "checked": "proposed rules" if pack is not saved else f"saved version {version}",
+            **check_rules(pack, cases, policy_for(tenant_id, pack)),
+            "truncated": len(cases) >= REPORT_MAX_CASES,
         }
 
     @router.get("/{name}/report")

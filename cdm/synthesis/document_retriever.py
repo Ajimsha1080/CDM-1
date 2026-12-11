@@ -6,6 +6,7 @@ from model hypotheses.
 """
 
 from typing import Dict, List, Optional, Any, Tuple
+import math
 import time
 import re
 from pydantic import BaseModel, Field
@@ -28,6 +29,28 @@ class DocumentPassage(BaseModel):
 
 
 MIN_TRANSFORMER_SIMILARITY = 0.88
+
+# Words that say nothing about what a passage is about. Counting them let any question "match" some passage: on
+# CDM's own documents, "What is the refund deadline for orders shipped to Canada?" was answered with an unrelated one.
+_STOPWORDS = frozenset(
+    "a an the is are was were be been being do does did of to in on at for with by from as and or but if then than "
+    "that this these those it its what which who whom whose where when why how many much can could should would will "
+    "may might must have has had not no yes i you we they he she my our your their there here about into over under "
+    "any all some each".split()
+)
+# Share of a question's weight its words must find in a passage and its document's title. Measured on CDM's own
+# documents and the demo ones: questions they answer scored 0.37 to 1.00, questions they do not answer 0.19 to 0.22.
+MIN_LEXICAL_MATCH = 0.30
+
+
+def _content_terms(text: str) -> set:
+    """The words that carry meaning, plurals folded: 'versions' matches 'version'. Numbers stay: 'tier 1'."""
+    terms = set()
+    for w in re.findall(r"[a-z0-9]+", text.lower()):
+        if w in _STOPWORDS or (len(w) < 2 and not w.isdigit()):
+            continue
+        terms.add(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+    return terms
 
 
 class DocumentKnowledgeRetriever:
@@ -178,7 +201,7 @@ class DocumentKnowledgeRetriever:
         Supports hybrid dense-vector + lexical token retrieval when vector store is present.
         Guaranteed zero fabrication: only existing indexed passages can be returned.
         """
-        q_terms = set(re.findall(r"\w+", query.lower()))
+        q_terms = _content_terms(query)
         # Keyed by (tenant, passage): the same file uploaded by two tenants yields identical passage IDs.
         scores_by_id: Dict[Tuple[str, str], float] = {}
 
@@ -190,13 +213,19 @@ class DocumentKnowledgeRetriever:
 
         passage_map = {(p.tenant_id, p.passage_id): p for p in tenant_passages}
 
-        # 1. Lexical token overlap scoring
-        for p in tenant_passages:
-            p_terms = set(re.findall(r"\w+", p.content.lower()))
-            overlap = len(q_terms.intersection(p_terms))
-            if overlap > 0:
-                bm25_score = round(overlap / max(1, len(q_terms)), 4)
-                scores_by_id[(p.tenant_id, p.passage_id)] = bm25_score
+        # 1. Lexical scoring: the share of the question's weight found in the passage, each word weighted by how rare
+        # it is among these passages. A word every passage has counts little; a word none has counts fully against.
+        # A document's title says what its passages are about: "SLA" was only in the title of the SLA policy
+        p_terms = {(p.tenant_id, p.passage_id): _content_terms(f"{p.title} {p.content}") for p in tenant_passages}
+        n = len(tenant_passages)
+        weight = {w: math.log((n + 1) / (sum(w in t for t in p_terms.values()) + 1)) + 1 for w in q_terms}
+        total = sum(weight.values())
+        for p_id, terms in p_terms.items():
+            matched = q_terms & terms
+            if matched and total > 0:
+                score = round(sum(weight[w] for w in matched) / total, 4)
+                if score >= MIN_LEXICAL_MATCH:
+                    scores_by_id[p_id] = score
 
         # 2. Dense vector similarity scoring (if vector store enabled)
         if self.vector_store is not None:

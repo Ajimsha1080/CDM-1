@@ -493,6 +493,11 @@ class Workflows:
         """The pilot report: how CDM did on this workflow's live cases (optionally the last `weeks` weeks)."""
         return self._call("GET", self._p(name, "report"), params={"weeks": weeks} if weeks else None)
 
+    def check_rules(self, name: str, pack: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """The rules (saved, or `pack` before saving it) replayed on this workflow's decided cases, next to always
+        proposing the most common decision. Changes nothing."""
+        return self._call("POST", self._p(name, "rules", "check"), {"pack": pack} if pack else {})
+
     def autonomy(self, name: str) -> Dict[str, Any]:
         return self._call("GET", self._p(name, "autonomy"))
 

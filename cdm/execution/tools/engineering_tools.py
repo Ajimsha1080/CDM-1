@@ -19,6 +19,16 @@ from cdm.execution.tools.file_tool import (
 )
 
 
+def _workspace_relpath(path: str, sandbox_root: str, tenant_id: str, isolate_tenants: bool) -> str:
+    """A path as the agent must give it back to the file tools: relative to its own workspace.
+
+    Relative to the shared sandbox root, a tenant's files came back as '<tenant>/complaints/a.txt', which the
+    file tools then resolved inside the tenant's workspace a second time and reported as not found.
+    """
+    root = get_tenant_sandbox_dir(sandbox_root, tenant_id) if isolate_tenants else sandbox_root
+    return os.path.relpath(os.path.realpath(path), os.path.realpath(root)).replace("\\", "/")
+
+
 def _run_sandboxed_git(git_args, sandbox_root: str, tenant_id: str, isolate_tenants: bool, timeout: float):
     """Runs git confined to the (tenant) sandbox: never discovers a parent repository and never
     executes programs named by repository-controlled configuration.
@@ -111,9 +121,9 @@ class RepoSearchTool(BaseTool):
                     with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
                         for line_idx, line in enumerate(f, 1):
                             if pattern.search(line):
-                                rel_path = os.path.relpath(full_path, self.sandbox_root)
+                                rel_path = _workspace_relpath(full_path, self.sandbox_root, tenant_id, self.isolate_tenants)
                                 matches.append({
-                                    "file": rel_path.replace("\\", "/"),
+                                    "file": rel_path,
                                     "line_number": line_idx,
                                     "line_content": line.rstrip()[:500],
                                 })
@@ -594,15 +604,13 @@ class ListDirectoryTool(BaseTool):
             dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("__pycache__", "node_modules", ".git")]
 
             for d in dirs:
-                rel = os.path.relpath(os.path.join(root, d), self.sandbox_root)
-                dirs_list.append(rel.replace("\\", "/"))
+                dirs_list.append(_workspace_relpath(os.path.join(root, d), self.sandbox_root, tenant_id, self.isolate_tenants))
                 if len(dirs_list) + len(files_list) >= limit:
                     truncated = True
                     break
 
             for f in files:
-                rel = os.path.relpath(os.path.join(root, f), self.sandbox_root)
-                files_list.append(rel.replace("\\", "/"))
+                files_list.append(_workspace_relpath(os.path.join(root, f), self.sandbox_root, tenant_id, self.isolate_tenants))
                 if len(dirs_list) + len(files_list) >= limit:
                     truncated = True
                     break

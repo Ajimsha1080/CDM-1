@@ -95,6 +95,17 @@ python scripts/export_reviewed_facts.py --workflow loan_hardship --output review
 python scripts/measure_text_encoders.py --train train.jsonl --test test.jsonl --out my_encoders.md
 ```
 
+### An LLM for answers from documents
+
+Workflows and agent runs use a tenant's own LLM, or the server's (`GROQ_API_KEY`), whenever one is set. Answers from
+`/v1/cognitive/process` use one only when this is also set:
+
+```bash
+export CDM_LLM_COGNITION=1   # the LLM reads questions and phrases answers from the documents found
+```
+
+Without it, an answer quotes the most relevant passage of the tenant's documents as it is, or says nothing was found.
+
 ---
 
 ## 4. Verification and Automated Testing

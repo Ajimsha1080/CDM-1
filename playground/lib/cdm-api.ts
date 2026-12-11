@@ -352,6 +352,19 @@ export interface NetworkStatus {
   } | null;
 }
 
+export interface RuleCheck {
+  cases: number;
+  imported: number;
+  enough: boolean;
+  agreement: number | null;
+  proposed?: number;
+  cases_with_facts?: number;
+  escalated_to_a_person: number;
+  baseline: { most_common_action: string; agreement: number | null; agreement_where_rules_proposed: number | null } | null;
+  by_rule: Array<{ rule: number | "default"; action: string; reason: string; fired: number; enough: boolean; right_when_fired?: number | null; people_chose_most?: string }>;
+  warnings: string[];
+}
+
 export interface WorldModelReport {
   outcomes: Record<string, {
     cases: number;
@@ -903,6 +916,11 @@ class CDMApiClient {
 
   public async turnOffNetwork(name: string, approverKey: string): Promise<unknown> {
     return this.asApprover(`/v1/workflows/${encodeURIComponent(name)}/neural`, "DELETE", approverKey);
+  }
+
+  /** The saved rules replayed on this workflow's decided cases, next to always proposing the most common decision. */
+  public async checkRules(name: string): Promise<RuleCheck> {
+    return this.request<RuleCheck>(`/v1/workflows/${encodeURIComponent(name)}/rules/check`, { method: "POST", body: "{}" });
   }
 
   public async getWorldModel(name: string): Promise<WorldModelReport> {

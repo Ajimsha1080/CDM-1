@@ -6,9 +6,10 @@ cases. Its inputs are the case's facts (yes / no / unknown) and its number and y
 
 It is honest about what it knows:
 - It learns only from decided cases whose sender allowed training, never from cases flagged as possible attacks.
-- The most recent cases are held out. For each outcome it is used only if it beat the per-action average on them in
-  at least 99% of resamples of those cases (a lucky win on a few cases is not enough); otherwise the per-action
-  average is shown, and it says which one it shows.
+- The most recent cases are held out, and with enough cases the block before them too, each scored by a model trained
+  only on earlier cases. For each outcome it is used only if it beat the per-action average on them in at least 99%
+  of resamples of those cases (a lucky win on a few cases is not enough); otherwise the per-action average is shown,
+  and it says which one it shows.
 - An action with too few recorded outcomes gets no prediction at all.
 - With fewer cases than the neural network needs, when the linear model did not win, a nearest-neighbours model
   challenges the average: for each action, the outcomes of the most similar past cases that took it. It can learn
@@ -263,21 +264,21 @@ class _OutcomeModel:
             self.report["used"] = "action_average"
             self.report["reason"] = f"A case model needs at least {MIN_CASES} cases with this outcome; there are {n}."
             return
-        n_test = max(MIN_TEST_CASES, int(n * TEST_SHARE))
-        train_idx, test_idx = slice(0, n - n_test), slice(n - n_test, n)
-        model = self._fit(X[train_idx], y[train_idx])
-        if model is None:
+        folds = self._folds(n)
+        model_losses = self._pooled(self._fit, folds, X, y)
+        if model_losses is None and len(folds) > 1:
+            folds = folds[:1]  # the earlier block's training cases all had one result: measure on the latest only
+            model_losses = self._pooled(self._fit, folds, X, y)
+        if model_losses is None:
             self.report["used"] = "action_average"
             self.report["reason"] = "Every training case had the same result."
             return
-        avg, _ = self._averages(actions[train_idx], y[train_idx])
-        overall = float(np.mean(y[train_idx]))
-        baseline = np.array([avg.get(a, overall) for a in actions[test_idx]])
-        model_losses = self._losses(self._predict(model, X[test_idx]), y[test_idx])
-        average_losses = self._losses(baseline, y[test_idx])
+        self._used_folds = folds
+        average_losses = np.concatenate([self._average_losses(actions, y, tr, te) for tr, te in folds])
         win_share = self._win_share(model_losses, average_losses)
         self.report.update({
-            "test_cases": n_test, "model_error": round(float(model_losses.mean()), 4),
+            "test_cases": len(model_losses), "held_out_blocks": len(folds),
+            "model_error": round(float(model_losses.mean()), 4),
             "average_error": round(float(average_losses.mean()), 4), "win_share": round(win_share, 3),
         })
         if win_share >= REQUIRED_WIN_SHARE:
@@ -288,20 +289,45 @@ class _OutcomeModel:
             self.report["used"] = "action_average"
             self.report["reason"] = f"The case model did not beat the per-action average in {REQUIRED_WIN_SHARE:.0%} of resamples of the held-out cases."
             reference, reference_name = average_losses, "action_average"
-            if self._try_neighbors(X, y, train_idx, test_idx, average_losses):
+            if self._try_neighbors(X, y, average_losses):
                 reference, reference_name = self._neighbor_losses, "neighbors"
         if "neighbors" not in self.report:
             self.report["neighbors"] = {"tried": False, "reason": "The linear model already beat the per-action average."}
-        self._challenge(X, y, train_idx, test_idx, reference, reference_name)
+        self._challenge(X, y, reference, reference_name)
 
-    def _try_neighbors(self, X: np.ndarray, y: np.ndarray, train_idx: slice, test_idx: slice,
-                       average_losses: np.ndarray) -> bool:
+    @staticmethod
+    def _folds(n: int) -> List[Tuple[slice, slice]]:
+        """Held-out blocks, each scored by a model trained only on the cases before it: the most recent block, and the
+        block before it when enough older cases remain to train on. Two blocks double the cases behind every
+        comparison, so a model is less likely to win by luck on a few cases."""
+        n_test = max(MIN_TEST_CASES, int(n * TEST_SHARE))
+        folds = [(slice(0, n - n_test), slice(n - n_test, n))]
+        if n - 2 * n_test >= n_test:
+            folds.append((slice(0, n - 2 * n_test), slice(n - 2 * n_test, n - n_test)))
+        return folds
+
+    def _pooled(self, fit: Callable[[np.ndarray, np.ndarray], Any], folds: List[Tuple[slice, slice]],
+                X: np.ndarray, y: np.ndarray) -> Optional[np.ndarray]:
+        """The losses on every held-out block, each from a model fitted on that block's earlier cases."""
+        losses = []
+        for tr, te in folds:
+            model = fit(X[tr], y[tr])
+            if model is None:
+                return None
+            losses.append(self._losses(self._predict(model, X[te]), y[te]))
+        return np.concatenate(losses)
+
+    def _average_losses(self, actions: np.ndarray, y: np.ndarray, tr: slice, te: slice) -> np.ndarray:
+        avg, _ = self._averages(actions[tr], y[tr])
+        overall = float(np.mean(y[tr]))
+        return self._losses(np.array([avg.get(a, overall) for a in actions[te]]), y[te])
+
+    def _try_neighbors(self, X: np.ndarray, y: np.ndarray, average_losses: np.ndarray) -> bool:
         """With fewer cases than the neural network needs: the most similar past cases against the average."""
         if len(y) >= MIN_NEURAL_CASES or not self.n_actions:
             self.report["neighbors"] = {"tried": False, "reason": f"From {MIN_NEURAL_CASES} cases the neural network challenges instead."}
             return False
-        net = _Neighbors(X[train_idx], y[train_idx], self.n_actions)
-        losses = self._losses(self._predict(net, X[test_idx]), y[test_idx])
+        losses = self._pooled(lambda Xt, yt: _Neighbors(Xt, yt, self.n_actions), self._used_folds, X, y)
         win_share = self._win_share(losses, average_losses)
         result: Dict[str, Any] = {
             "tried": True, "neighbors": NEIGHBORS, "error": round(float(losses.mean()), 4),
@@ -318,18 +344,16 @@ class _OutcomeModel:
         self._neighbor_losses = losses
         return True
 
-    def _challenge(self, X: np.ndarray, y: np.ndarray, train_idx: slice, test_idx: slice,
-                   reference: np.ndarray, reference_name: str) -> None:
+    def _challenge(self, X: np.ndarray, y: np.ndarray, reference: np.ndarray, reference_name: str) -> None:
         """The neural network against whatever is used now, on the same held-out cases and by the same rule."""
         n = len(y)
         if n < MIN_NEURAL_CASES:
             self.report["neural"] = {"tried": False, "reason": f"The neural network needs at least {MIN_NEURAL_CASES} cases with this outcome; there are {n}."}
             return
-        net = self._fit_neural(X[train_idx], y[train_idx])
-        if net is None:
+        net_losses = self._pooled(self._fit_neural, self._used_folds, X, y)
+        if net_losses is None:
             self.report["neural"] = {"tried": False, "reason": "Every training case had the same result."}
             return
-        net_losses = self._losses(self._predict(net, X[test_idx]), y[test_idx])
         win_share = self._win_share(net_losses, reference)
         result = {
             "tried": True, "hidden_units": list(NEURAL_HIDDEN), "error": round(float(net_losses.mean()), 4),

@@ -100,6 +100,43 @@ def _usable(cases: Sequence[Any]) -> List[Any]:
     return sorted(out, key=lambda c: c.decided_at or 0.0)
 
 
+def _per_decision(chosen: Sequence[str], right: Sequence[bool]) -> float:
+    """How often each decision people made was caught, averaged over the decisions: every decision counts the same, so
+    proposing the most common one every time scores low where there are others."""
+    caught: Dict[str, List[bool]] = {}
+    for action, ok in zip(chosen, right):
+        caught.setdefault(action, []).append(ok)
+    return round(sum(sum(v) / len(v) for v in caught.values()) / len(caught), 4)
+
+
+def worse_than_previous(against: Optional[Dict[str, Any]]) -> bool:
+    """Whether a retrained network did worse than the one in use, on held-out cases neither saw.
+
+    Worse means behind on overall agreement and, where measured, on catching each decision too. Behind on one and ahead
+    on the other is a trade-off, which goes to the newer network: it learned from more decisions, and a network that
+    proposes the most common decision every time must not win back its place on agreement alone."""
+    if not against or against["cases"] < MIN_TEST_CASES:
+        return False
+    if against["new_agreement"] >= against["previous_agreement"]:
+        return False
+    if "new_per_decision" in against and against["new_per_decision"] > against["previous_per_decision"]:
+        return False
+    return True
+
+
+def _case_weights(actions: Sequence[str]) -> torch.Tensor:
+    """Each case's weight in training, summing to 1: by 1/sqrt(how often its action was chosen).
+
+    Where one action dominates, plain training learns to propose it every time and never the rare ones; full balancing
+    overcorrects on few cases. The square root sits between: a rare action counts more, but never as much as all the
+    common ones together."""
+    counts: Dict[str, int] = {}
+    for a in actions:
+        counts[a] = counts.get(a, 0) + 1
+    w = torch.tensor([1.0 / math.sqrt(counts[a]) for a in actions], dtype=torch.float32)
+    return w / w.sum()
+
+
 class GeneralScorer:
     """A trained network plus the encoder it was trained with."""
 
@@ -180,11 +217,13 @@ def train(
         torch.manual_seed(seed)
         net = _Net(dim)
         case_v, facts_v, actions_v, mask, target = batch(train_cases)
+        weights = _case_weights([c.human_action for c in train_cases])
         opt = torch.optim.Adam(net.parameters(), lr=3e-3, weight_decay=1e-3)
         net.train()
         for _ in range(EPOCHS):
             opt.zero_grad()
-            nn.functional.cross_entropy(logits(net, case_v, facts_v, actions_v, mask), target).backward()
+            losses = nn.functional.cross_entropy(logits(net, case_v, facts_v, actions_v, mask), target, reduction="none")
+            (losses * weights).sum().backward()
             opt.step()
         return net.eval()
 
@@ -195,19 +234,36 @@ def train(
         picked = torch.argmax(logits(held_out, case_v, facts_v, actions_v, mask), dim=1)
     hits = int((picked == target).sum().item())
     rule_hits = sum(c.proposed_action == c.human_action for c in recent)
+    # The action people chose most often on the training cases, proposed every time: what agreement alone can hide
+    seen: Dict[str, int] = {}
+    for c in older:
+        seen[c.human_action] = seen.get(c.human_action, 0) + 1
+    most_common = max(sorted(seen), key=seen.get)
+    by_action: Dict[str, Dict[str, Any]] = {}
+    for i, c in enumerate(recent):
+        row = by_action.setdefault(c.human_action, {"cases": 0, "network_caught": 0, "rules_caught": 0})
+        row["cases"] += 1
+        row["network_caught"] += int(picked[i] == target[i])
+        row["rules_caught"] += int(c.proposed_action == c.human_action)
+    for row in by_action.values():
+        row["network_caught"] = round(row["network_caught"] / row["cases"], 4)
+        row["rules_caught"] = round(row["rules_caught"] / row["cases"], 4)
     comparison = None
     if previous is not None:
         unseen = [i for i in range(n_test) if previous_through is None or (recent[i].decided_at or 0.0) > previous_through]
         if unseen:
-            new_hits = sum(int(picked[i] == target[i]) for i in unseen)
-            old_hits = 0
+            new_right, old_right = [], []
             for i in unseen:
                 c = recent[i]
                 scores = previous.score(c.text, c.assessment, c.details.get("records") or {}, c.details["actions"])
-                old_hits += max(scores, key=scores.get) == c.human_action
+                new_right.append(bool(picked[i] == target[i]))
+                old_right.append(max(scores, key=scores.get) == c.human_action)
+            chosen = [recent[i].human_action for i in unseen]
             comparison = {
-                "cases": len(unseen), "new_agreement": round(new_hits / len(unseen), 4),
-                "previous_agreement": round(old_hits / len(unseen), 4),
+                "cases": len(unseen), "new_agreement": round(sum(new_right) / len(unseen), 4),
+                "previous_agreement": round(sum(old_right) / len(unseen), 4),
+                "new_per_decision": _per_decision(chosen, new_right),
+                "previous_per_decision": _per_decision(chosen, old_right),
             }
     final = fit(usable)
     evaluation = {
@@ -215,6 +271,9 @@ def train(
         "tested_on": len(recent),
         "network_agreement": round(hits / len(recent), 4),
         "rules_agreement": round(rule_hits / len(recent), 4),
+        "most_common_action": most_common,
+        "most_common_agreement": round(sum(c.human_action == most_common for c in recent) / len(recent), 4),
+        "by_action": dict(sorted(by_action.items())),
         "final_model_trained_on": len(usable),
         "trained_through": max(c.decided_at or 0.0 for c in usable),
         "encoder": encoder_name,
@@ -369,8 +428,9 @@ class AutoRetrainer:
 
     - Only a network an approver turned on is retrained: the first training stays an approver's choice, and a network
       turned off stays off. A retraining finished after someone turned the network off or trained a newer one is dropped.
-    - The new network replaces the one in use only if it agrees with the people at least as often on held-out cases
-      neither saw; otherwise the one in use stays, and the next try waits for another round of new decisions.
+    - The new network replaces the one in use unless it does worse on held-out cases neither saw: behind on overall
+      agreement and on catching each decision (worse_than_previous). Then the one in use stays, and the next try waits
+      for another round of new decisions.
     - At most MAX_PARALLEL_RETRAINS run at once on a server; the others wait their turn.
     - What it last did is kept in the database, so it survives a restart.
     - After a case is erased, every stored network of that workflow loses its weights at once, and a new one is
@@ -378,7 +438,8 @@ class AutoRetrainer:
     """
 
     RULE = (f"after {RETRAIN_EVERY} new decided cases or {RETRAIN_SHARE:.0%} more than it was trained on, whichever is "
-            "larger, or when the server's text encoder changes; kept only if it does at least as well as the one in use")
+            "larger, or when the server's text encoder changes; kept unless it is behind the one in use both on overall "
+            "agreement and on catching each decision")
 
     def __init__(self, scorers: ScorerStore, max_parallel: int = MAX_PARALLEL_RETRAINS):
         self.scorers = scorers
@@ -475,8 +536,7 @@ class AutoRetrainer:
             if (latest["version"] if latest else None) != based_on:
                 event["dropped"] = "The network was turned off or replaced while this retraining ran."
                 return
-            against = evaluation.get("against_previous")
-            if against and against["cases"] >= MIN_TEST_CASES and against["new_agreement"] < against["previous_agreement"]:
+            if worse_than_previous(evaluation.get("against_previous")):
                 event.update({"kept_version": based_on, "evaluation": evaluation,
                               "kept": "The new network did worse than the one in use on held-out cases neither saw."})
                 return

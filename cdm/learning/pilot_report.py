@@ -59,6 +59,44 @@ def _network(cases: Sequence[Any]) -> Dict[str, Any]:
     return out
 
 
+def _baseline(cases: Sequence[Any]) -> Dict[str, Any]:
+    """Always proposing the action people chose most often on these very cases: a hindsight baseline.
+
+    Where one action dominates, a high agreement can come from proposing it every time. The rules and the network are
+    worth something only where they beat this, or catch the rarer actions it always misses."""
+    if not cases:
+        return {"cases": 0, "most_common_action": None, "agreement": None, "enough": False}
+    counts: Dict[str, int] = defaultdict(int)
+    for c in cases:
+        counts[c.human_action] += 1
+    top = max(sorted(counts), key=counts.get)
+    proposed = [c for c in cases if c.proposed_action not in ESCALATIONS]
+    return {
+        "cases": len(cases),
+        "most_common_action": top,
+        "agreement": _rate(counts[top], len(cases)),
+        # On the cases the rules proposed an answer for, so it sits next to the rules' figure on the same cases
+        "agreement_where_rules_proposed": _rate(sum(c.human_action == top for c in proposed), len(proposed)),
+        "enough": len(cases) >= ENOUGH,
+        "note": "Hindsight: always proposing the action people chose most often on these cases.",
+    }
+
+
+def _by_action(cases: Sequence[Any]) -> Dict[str, Any]:
+    """For each action people chose: how many such cases, and how often the rules and the network had proposed it."""
+    out: Dict[str, Any] = {}
+    for action in sorted({c.human_action for c in cases}):
+        group = [c for c in cases if c.human_action == action]
+        scored = [c for c in group if (c.assessment.get("neural_shadow") or {}).get("top_action")]
+        out[action] = {
+            "cases": len(group),
+            "rules_caught": _rate(sum(c.proposed_action == action for c in group), len(group)),
+            "network_caught": _rate(sum(c.assessment["neural_shadow"]["top_action"] == action for c in scored), len(scored)),
+            "enough": len(group) >= ENOUGH,
+        }
+    return out
+
+
 def _facts(cases: Sequence[Any]) -> Dict[str, Any]:
     """Answers the AI read from the message, against the reviewer's own answers. Caller-stated facts are left out."""
     checked = confirmed = 0
@@ -200,6 +238,8 @@ def build_report(cases: Sequence[Any], weeks: Optional[int] = None, now: Optiona
         "time_to_decision": _minutes(decided),
         "rules": _agreement(decided),
         "network": _network(decided),
+        "baseline": _baseline(decided),
+        "by_action": _by_action(decided),
         "ai_facts": _facts(decided),
         "predictions": _predictions(with_outcome),
         "familiarity": _familiarity(decided),
@@ -210,5 +250,6 @@ def build_report(cases: Sequence[Any], weeks: Optional[int] = None, now: Optiona
             "Prediction checks compare what was shown before the decision with the outcome recorded afterwards: "
             "patterns, not proof that an action caused an outcome.",
             "Time to decision is how long a case waited for a person, not time saved.",
+            "Compare agreement with the baseline: where one action dominates, proposing it every time scores high too.",
         ],
     }

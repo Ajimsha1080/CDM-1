@@ -55,6 +55,11 @@ def render(r: Dict[str, Any], server: str) -> str:
         f"| Outcomes recorded | {v['outcomes_recorded']} of {v['decided']} decided ({pct(v['outcome_share'])}) |",
         f"| Rules' proposal matched your reviewer | {pct(rules['rate'])} of {rules['cases']} proposals{enough(rules)} |",
     ]
+    base = r.get("baseline") or {}
+    if base.get("most_common_action"):
+        out.append(f"| Baseline: always proposing '{words(base['most_common_action'])}' | would have matched "
+                   f"{pct(base['agreement_where_rules_proposed'])} of the same proposals, {pct(base['agreement'])} of all "
+                   f"{base['cases']} decided cases |")
     if net["cases"]:
         wp = net["where_rules_proposed"]
         out.append(f"| Shadow network matched your reviewer | {pct(net['network_agreement'])} of {net['cases']} cases{enough(net)}; "
@@ -73,6 +78,15 @@ def render(r: Dict[str, Any], server: str) -> str:
             f"On {rules['cases']} decided cases where the rules proposed an answer, it was the reviewer's choice "
             f"{pct(rules['rate'])} of the time.{enough(rules)} {rules['escalated_to_a_person']} cases were sent "
             "straight to a person without a proposal."]
+
+    by_action = r.get("by_action") or {}
+    if by_action:
+        out += ["", "## Each decision your reviewers made", "",
+                "How often the rules and the network had proposed each decision. Agreement can be high by always "
+                "proposing the most common one; this shows whether the rarer decisions are caught too.", "",
+                "| Decision | Cases | Rules proposed it | Network proposed it |", "|---|---|---|---|"]
+        out += [f"| {words(a)} | {f['cases']} | {pct(f['rules_caught'])} | {pct(f['network_caught'])}{enough(f)} |"
+                for a, f in by_action.items()]
 
     out += ["", "## The shadow network", ""]
     if net["cases"]:

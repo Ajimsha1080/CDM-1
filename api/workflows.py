@@ -28,6 +28,7 @@ from cdm.workflows.packs import (
     NAME_PATTERN, RESERVED_PACK_NAMES, WorkflowPack, apply_precedents, assess_case, extract_facts, load_pack,
 )
 from cdm.workflows.refund import FACT_QUESTIONS, Answer, extract_facts_with_llm
+from cdm.workflows.unfamiliar import review_unfamiliar
 from cdm.world_model.workflow_model import WorldModelCache, plan_check, plan_for_goal
 
 EXAMPLES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cdm", "workflows", "examples")
@@ -317,6 +318,7 @@ def build_workflow_router(
         })
         assessment = assessment.model_copy(update={
             "plan": plan_for_goal(pack.goal, assessment.predicted_outcomes, assessment.action),
+            "unfamiliar_review": review_unfamiliar(get_llm(tenant_id), pack, req.text, assessment, records, tenant_id),
         })
         case = store.create(
             tenant_id=tenant_id, workflow=name, text=req.text,

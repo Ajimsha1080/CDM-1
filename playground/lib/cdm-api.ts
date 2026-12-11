@@ -304,6 +304,7 @@ export interface RefundCase {
     } | null;
     plan?: { best_for_goal: string; agrees_with_proposal: boolean; goal: { description?: string } } | null;
     familiarity?: { unfamiliar: boolean; reasons: string[]; compared_with: number; reads_text?: string | null } | null;
+    unfamiliar_review?: { done: boolean; reason?: string; differences?: string; leaning?: string; agrees_with_proposal?: boolean; reasoning?: string; check_first?: string[] } | null;
     neural_shadow?: { scores?: Record<string, number>; top_action?: string; agrees_with_rules?: boolean; unavailable?: string } | null;
   };
   proposed_action: string;

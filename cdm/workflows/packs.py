@@ -307,6 +307,8 @@ class CaseAssessment(BaseModel):
     plan: Optional[Dict[str, Any]] = None
     # Whether past decided cases are a guide to this one (far from all of them, or most facts unknown)
     familiarity: Optional[Dict[str, Any]] = None
+    # For an unfamiliar case: the LLM's reading of it (differences, leaning, what to check). Never changes the action
+    unfamiliar_review: Optional[Dict[str, Any]] = None
 
 
 def text_signals(text: str, question_names: List[str]) -> List[str]:

@@ -10,6 +10,9 @@ It is honest about what it knows:
   at least 99% of resamples of those cases (a lucky win on a few cases is not enough); otherwise the per-action
   average is shown, and it says which one it shows.
 - An action with too few recorded outcomes gets no prediction at all.
+- With fewer cases than the neural network needs, when the linear model did not win, a nearest-neighbours model
+  challenges the average: for each action, the outcomes of the most similar past cases that took it. It can learn
+  patterns a straight line cannot, from tens of cases, and is used only if it wins by the same rule.
 - With enough cases a small neural network challenges the case model on the same held-out cases, and replaces it only
   if it beats it in at least 99% of resamples too; the report says which model is used and why.
 - For each new case it also says whether past cases are a guide to it at all: a case far from every past decided case,
@@ -46,6 +49,8 @@ BOOTSTRAP_ROUNDS = 1000
 REQUIRED_WIN_SHARE = 0.99  # the case model must beat the average in this share of resamples of the held-out cases
 MIN_NEURAL_CASES = 100  # cases with this outcome known, before the neural network challenges the case model
 NEURAL_HIDDEN = (32,)
+NEIGHBORS = 5  # past cases with the same action whose outcomes the nearest-neighbours model averages
+NEAREST_SHOWN = 3  # past decided cases shown with an unfamiliar case, for the person and the LLM's review
 FAMILIAR_SHARE = 0.99  # a new case is unfamiliar when it is farther from past cases than this share of past cases are
 MAX_REFERENCE_CASES = 5000  # the most recent decided cases a new case is compared with
 TEXT_DIMS = 32  # with a text encoder on: how many numbers a message's meaning is reduced to
@@ -162,13 +167,45 @@ class _NeuralRegressor:
         return self.net.predict(X) * self.std + self.mean
 
 
+class _Neighbors:
+    """For each action, the mean outcome of the NEIGHBORS past cases most like this one that took that action.
+
+    Reads a feature row as the world model builds it: the case's state, then the action as one-hot, then their products.
+    """
+
+    def __init__(self, X: np.ndarray, y: np.ndarray, n_actions: int):
+        self.n_actions = n_actions
+        self.dims = (X.shape[1] - n_actions) // (n_actions + 1)
+        states, actions = self._split(X)
+        self.overall = float(np.mean(y))
+        self.by_action: Dict[int, Tuple[Any, np.ndarray]] = {}
+        for a in set(actions.tolist()):
+            mask = actions == a
+            k = min(NEIGHBORS, int(mask.sum()))
+            self.by_action[a] = (NearestNeighbors(n_neighbors=k).fit(states[mask]), y[mask])
+
+    def _split(self, X: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        return X[:, :self.dims], np.argmax(X[:, self.dims:self.dims + self.n_actions], axis=1)
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        states, actions = self._split(X)
+        out = np.full(len(X), self.overall)
+        for a in set(actions.tolist()):
+            if a not in self.by_action:
+                continue  # no past case took this action: the overall mean
+            index, outcomes = self.by_action[a]
+            rows = actions == a
+            out[rows] = outcomes[index.kneighbors(states[rows], return_distance=False)].mean(axis=1)
+        return out
+
+
 class _OutcomeModel:
     """One outcome: a model of this case and action, measured against the per-action average on held-out cases."""
 
-    def __init__(self, name: str, kind: str):
-        self.name, self.kind = name, kind
+    def __init__(self, name: str, kind: str, n_actions: int = 0):
+        self.name, self.kind, self.n_actions = name, kind, n_actions
         self.model: Any = None
-        self.case_model = ""  # "linear" or "neural", once a case model is used
+        self.case_model = ""  # "linear", "neighbors" or "neural", once a case model is used
         self.averages: Dict[str, float] = {}
         self.support: Dict[str, int] = {}
         self.report: Dict[str, Any] = {}
@@ -191,6 +228,8 @@ class _OutcomeModel:
         return _NeuralRegressor(X, y)
 
     def _predict(self, model: Any, X: np.ndarray) -> np.ndarray:
+        if isinstance(model, _Neighbors):
+            return model.predict(X)  # the mean of past outcomes: a share of cases, or hours
         if self.kind == "bool":
             return model.predict_proba(X)[:, 1]
         return np.maximum(model.predict(X), 0.0)
@@ -248,7 +287,35 @@ class _OutcomeModel:
             self.report["used"] = "action_average"
             self.report["reason"] = f"The case model did not beat the per-action average in {REQUIRED_WIN_SHARE:.0%} of resamples of the held-out cases."
             reference, reference_name = average_losses, "action_average"
+            if self._try_neighbors(X, y, train_idx, test_idx, average_losses):
+                reference, reference_name = self._neighbor_losses, "neighbors"
+        if "neighbors" not in self.report:
+            self.report["neighbors"] = {"tried": False, "reason": "The linear model already beat the per-action average."}
         self._challenge(X, y, train_idx, test_idx, reference, reference_name)
+
+    def _try_neighbors(self, X: np.ndarray, y: np.ndarray, train_idx: slice, test_idx: slice,
+                       average_losses: np.ndarray) -> bool:
+        """With fewer cases than the neural network needs: the most similar past cases against the average."""
+        if len(y) >= MIN_NEURAL_CASES or not self.n_actions:
+            self.report["neighbors"] = {"tried": False, "reason": f"From {MIN_NEURAL_CASES} cases the neural network challenges instead."}
+            return False
+        net = _Neighbors(X[train_idx], y[train_idx], self.n_actions)
+        losses = self._losses(self._predict(net, X[test_idx]), y[test_idx])
+        win_share = self._win_share(losses, average_losses)
+        result: Dict[str, Any] = {
+            "tried": True, "neighbors": NEIGHBORS, "error": round(float(losses.mean()), 4),
+            "compared_with": "action_average", "win_share": round(win_share, 3),
+        }
+        self.report["neighbors"] = result
+        if win_share < REQUIRED_WIN_SHARE:
+            result.update({"used": False, "reason": f"It did not beat the per-action average in {REQUIRED_WIN_SHARE:.0%} of resamples of the held-out cases."})
+            return False
+        self.model, self.case_model = _Neighbors(X, y, self.n_actions), "neighbors"
+        self.report.update({"used": "this_case", "case_model": "neighbors"})
+        self.report.pop("reason", None)
+        result["used"] = True
+        self._neighbor_losses = losses
+        return True
 
     def _challenge(self, X: np.ndarray, y: np.ndarray, train_idx: slice, test_idx: slice,
                    reference: np.ndarray, reference_name: str) -> None:
@@ -305,7 +372,10 @@ class WorkflowWorldModel:
         meaning = _TextMeaning(embed, texts) if embed is not None and len(texts) >= MIN_CASES else None
         self.reads_text = (encoder or "text encoder") if meaning is not None and meaning.dims else None
         self.features = _Features(pack, [case_state(c) for c in usable], meaning if self.reads_text else None)
-        self._familiar = _Familiarity(self.features, [(*case_state(c), c.text) for c in reference])
+        self._familiar = _Familiarity(
+            self.features, [(*case_state(c), c.text) for c in reference],
+            [{"facts": case_state(c)[0], "records": case_state(c)[1], "decided": c.human_action, "outcome": dict(c.outcome or {})} for c in reference],
+        )
         self.outcomes: Dict[str, _OutcomeModel] = {}
         for name, kind in [*((o, "bool") for o in BOOL_OUTCOMES), *((o, "number") for o in NUMBER_OUTCOMES)]:
             rows = [c for c in usable if _known(c.outcome.get(name), kind)]
@@ -313,7 +383,7 @@ class WorkflowWorldModel:
                 continue
             X = np.array([self.features.row(*case_state(c), c.human_action, c.text) for c in rows], dtype=np.float64)
             y = np.array([float(c.outcome[name]) for c in rows], dtype=np.float64)
-            model = _OutcomeModel(name, kind)
+            model = _OutcomeModel(name, kind, len(self.features.actions))
             model.train(X, np.array([c.human_action for c in rows], dtype=object), y)
             self.outcomes[name] = model
 
@@ -344,8 +414,11 @@ class _Familiarity:
 
     NOTE = "Says whether past cases are a guide to this one. Every case goes to a person; this never changes the proposal."
 
-    def __init__(self, features: _Features, states: Sequence[Tuple[Dict[str, str], Dict[str, Any], Optional[str]]]):
+    def __init__(self, features: _Features, states: Sequence[Tuple[Dict[str, str], Dict[str, Any], Optional[str]]],
+                 decided: Optional[Sequence[Dict[str, Any]]] = None):
+        """decided: for each state, what the person decided and what followed; shown with an unfamiliar case."""
         self.features = features
+        self.decided = list(decided or [])
         self.n = len(states)
         self.limit: Optional[float] = None
         self.index: Any = None
@@ -367,10 +440,16 @@ class _Familiarity:
             reasons.append(f"Only {self.n} past decided cases; at least {MIN_CASES} are needed to judge.")
         else:
             x = np.array([self.features.state(facts, records, text)], dtype=np.float64)
-            distance = float(self.index.kneighbors(x, n_neighbors=1)[0][0, 0])
+            distances, nearest = self.index.kneighbors(x, n_neighbors=min(NEAREST_SHOWN, self.n))
+            distance = float(distances[0, 0])
             out.update({"nearest_distance": round(distance, 4), "usual_limit": round(self.limit, 4)})
             if distance > self.limit + 1e-9:
                 reasons.append(f"Farther from every past case than {FAMILIAR_SHARE:.0%} of past cases are from their nearest one.")
+            if reasons and self.decided:
+                # The closest past cases anyway: what people decided there, and what followed
+                out["nearest_cases"] = [
+                    {**self.decided[i], "distance": round(float(d), 4)} for d, i in zip(distances[0], nearest[0])
+                ]
         out["unfamiliar"] = bool(reasons)
         out["reasons"] = reasons
         return out

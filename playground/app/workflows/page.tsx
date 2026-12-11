@@ -24,7 +24,7 @@ const percent = (p?: number) => (p == null ? "" : `${Math.round(p * 100)}%`);
 
 /** What the learned parts think of this case. Advice only: the proposal comes from the rules, and you decide. */
 function Advice({ assessment, proposed }: { assessment: RefundCase["assessment"]; proposed: string }) {
-  const { familiarity, predicted_outcomes: predicted, plan, neural_shadow: network } = assessment;
+  const { familiarity, predicted_outcomes: predicted, plan, neural_shadow: network, unfamiliar_review: review } = assessment;
   if (!familiarity && !predicted && !plan && !network?.scores) return null;
   return (
     <div className="p-3 rounded-lg border border-[#E8E5DC] bg-[#FAFAF9] space-y-2">
@@ -35,6 +35,15 @@ function Advice({ assessment, proposed }: { assessment: RefundCase["assessment"]
       {familiarity?.unfamiliar && (
         <div role="alert" className="p-2 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]">
           <b>Unfamiliar case:</b> past cases are little guide here, so check it with extra care. {familiarity.reasons.join(" ")}
+        </div>
+      )}
+      {review?.done && (
+        <div className="p-2 rounded-lg border border-[#E8E5DC] bg-white space-y-1">
+          <p><b>The LLM&apos;s reading of this case</b> (advice only): {review.differences}</p>
+          <p>
+            Leans to <b>{review.leaning}</b>{review.leaning !== "unsure" && (review.agrees_with_proposal ? ", same as the proposal" : ", which differs from the proposal")}. {review.reasoning}
+          </p>
+          {review.check_first && review.check_first.length > 0 && <p>Check first: {review.check_first.join("; ")}</p>}
         </div>
       )}
       {familiarity && !familiarity.unfamiliar && (

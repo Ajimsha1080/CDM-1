@@ -83,6 +83,11 @@ const NAV_ITEMS = [
 export function Sidebar() {
   const pathname = usePathname();
   const [latency, setLatency] = useState<number | null>(null);
+  const [checked, setChecked] = useState(false);
+  const [apiBase, setApiBase] = useState(
+    (process.env.NEXT_PUBLIC_CDM_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "")
+  );
+  const apiHost = apiBase.replace(/^https?:\/\//, "");
   const { isOpen, close } = useMobileNav();
 
   useEffect(() => {
@@ -94,6 +99,8 @@ export function Sidebar() {
       } catch {
         setLatency(null);
       }
+      setApiBase(cdmApi.getBaseUrl());
+      setChecked(true);
     };
     measure();
     const interval = setInterval(measure, 15000);
@@ -101,7 +108,7 @@ export function Sidebar() {
   }, []);
 
   // Shared Navigation Content Component
-  const NavigationContent = () => (
+  const navigationContent = (
     <>
       {/* Brand Header */}
       <div className="p-4 border-b border-[#EAE7DF] flex items-center justify-between">
@@ -175,7 +182,7 @@ export function Sidebar() {
           Documentation
         </div>
         <a
-          href="http://127.0.0.1:8000/docs"
+          href={`${apiBase}/docs`}
           target="_blank"
           rel="noreferrer"
           className="flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-[#57534E] hover:text-[#1C1917] hover:bg-[#F4F1E9] transition"
@@ -192,10 +199,12 @@ export function Sidebar() {
       <div className="p-3.5 border-t border-[#EAE7DF] bg-[#F7F5EE] text-xs space-y-2">
         <div className="flex items-center justify-between text-[11px] font-mono">
           <span className="flex items-center gap-1.5 text-[#57534E]">
-            <span className="w-2 h-2 rounded-full bg-[#16A34A]" />
-            127.0.0.1:8000
+            <span
+              className={`w-2 h-2 rounded-full ${!checked ? "bg-[#A8A29E]" : latency === null ? "bg-[#DC2626]" : "bg-[#16A34A]"}`}
+            />
+            {apiHost}
           </span>
-          <span className="text-[#78716C]">{latency === null ? "API unreachable" : `${latency}ms latency`}</span>
+          <span className="text-[#78716C]">{!checked ? "Checking…" : latency === null ? "API unreachable" : `${latency}ms latency`}</span>
         </div>
         <div className="p-2.5 rounded-xl bg-white border border-[#E5E1D6] text-[10px] text-[#57534E] leading-relaxed font-sans flex items-center justify-between shadow-xs">
           <span className="font-medium text-[#292524]">Rules core • workflow networks in shadow</span>
@@ -209,7 +218,7 @@ export function Sidebar() {
     <>
       {/* Desktop Sticky Sidebar (Visible md and above) */}
       <aside className="hidden md:flex w-64 flex-shrink-0 bg-[#FBFBFA] border-r border-[#EAE7DF] flex-col h-screen sticky top-0 text-[#1C1917] select-none z-30">
-        <NavigationContent />
+        {navigationContent}
       </aside>
 
       {/* Mobile Drawer Overlay (Active when isOpen on mobile) */}
@@ -224,7 +233,7 @@ export function Sidebar() {
 
           {/* Drawer Panel */}
           <aside className="relative w-72 max-w-[80vw] bg-[#FBFBFA] flex flex-col h-full z-10 shadow-2xl border-r border-[#EAE7DF] select-none">
-            <NavigationContent />
+            {navigationContent}
           </aside>
         </div>
       )}

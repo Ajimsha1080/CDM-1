@@ -345,7 +345,7 @@ export default function DecisionExplorerPage() {
               <GitBranch className="w-8 h-8 mx-auto text-[#A8A29E]" strokeWidth={1.75} />
               <p className="text-sm font-semibold text-[#1C1917]">Awaiting Decision Query</p>
               <p className="text-xs text-[#78716C] max-w-sm mx-auto leading-relaxed">
-                Submit an inquiry to see the rules core's decision, risk and reasoning.
+                Submit an inquiry to see the rules core&apos;s decision, risk and reasoning.
               </p>
             </div>
           ) : (

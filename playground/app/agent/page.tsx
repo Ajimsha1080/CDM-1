@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, Suspense } from "react";
+import React, { useState, useEffect, useRef, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   cdmApi,
@@ -29,6 +29,12 @@ function AgentRunsContent() {
   const searchParams = useSearchParams();
   const [runs, setRuns] = useState<AgentRunResponse[]>([]);
   const [selectedRun, setSelectedRun] = useState<AgentRunResponse | null>(null);
+  // The polling interval keeps the fetchRuns it was created with; read the selected run
+  // through a ref so each tick compares against the latest one, not a stale copy.
+  const selectedRunRef = useRef<AgentRunResponse | null>(null);
+  useEffect(() => {
+    selectedRunRef.current = selectedRun;
+  }, [selectedRun]);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,6 +58,7 @@ function AgentRunsContent() {
     try {
       const data = await cdmApi.listAgentRuns(50);
       setRuns(data);
+      const selectedRun = selectedRunRef.current;
       if (data.length > 0) {
         if (!selectedRun) {
           const queryRunId = searchParams.get("run");

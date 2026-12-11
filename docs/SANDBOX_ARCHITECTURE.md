@@ -13,7 +13,7 @@ The `shell_exec` execution tool provides code and command execution for agent lo
    - If Docker or the container runtime is unavailable, execution fails with a structured error and refuses to run.
 
 2. **Pinned Image Digest**:
-   - The sandbox execution image is pinned to an immutable digest (`alpine@sha256:beefdbd8a1da6d2915566fde36db9db0b524eb737fc57cd13675d29e083a2072`), preventing image tampering and upstream tag mutation.
+   - The sandbox execution image is pinned to an immutable digest (`alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f`), preventing image tampering and upstream tag mutation.
 
 3. **Restricted Container Capabilities**:
    - `--network none`: Complete network isolation. Outbound network requests, command-and-control beacons, and exfiltration attempts fail unconditionally.
@@ -21,7 +21,8 @@ The `shell_exec` execution tool provides code and command execution for agent lo
    - `--cap-drop ALL`: All Linux capabilities are dropped.
    - `--security-opt no-new-privileges`: Prevents privilege escalation via `setuid` or `setgid` binaries.
    - `--tmpfs /tmp:rw,noexec,nosuid,size=32m`: Ephemeral scratch storage with execution disabled.
-   - `--user 1000:1000`: Commands run strictly as an unprivileged non-root user.
+   - `--user 65534:65534`: Commands run strictly as the unprivileged `nobody` user.
+   - The workspace is mounted read-only (`/workspace:ro`): a command can read its files but never change or delete them on the host.
    - Resource limits: memory (`--memory`), CPU quotas (`--cpus`), and process limits (`--pids-limit`) prevent fork bombs and denial of service.
 
 ---

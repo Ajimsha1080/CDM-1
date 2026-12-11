@@ -18,8 +18,9 @@ import uuid
 from cdm.execution.tools.base import BaseTool
 
 
-# Pinned minimal Alpine container image digest (reproducible, zero-drift, tamper-evident)
-PINNED_SANDBOX_IMAGE = "alpine@sha256:beefdbd8a1da6d2915566fde36db9db0b524eb737fc57cd13675d29e083a2072"
+# Pinned minimal Alpine container image (reproducible, zero-drift, tamper-evident): the official multi-platform
+# index digest of alpine:3.22 (3.22.8). The earlier pin named a digest Docker Hub does not have, so no sandbox could start.
+PINNED_SANDBOX_IMAGE = "alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 
 
 class SandboxedShellTool(BaseTool):
@@ -116,14 +117,17 @@ class SandboxedShellTool(BaseTool):
             "--tmpfs", "/tmp:rw,noexec,nosuid,size=32m",
         ]
 
+        # The workspace is mounted read-only: a command can read the files there, never change or delete them on the
+        # host. Found when the container tests first really ran: 'rm -rf /' in the sandbox deleted the host's files.
+        # Scratch space is /tmp, inside the container; files are written through the file tool, not the shell.
         if self.working_dir:
             if self.isolate_tenants:
                 from cdm.execution.tools.file_tool import get_tenant_sandbox_dir
                 mount_dir = get_tenant_sandbox_dir(self.working_dir, tenant_id)
-                docker_args.extend(["-v", f"{mount_dir}:/workspace:rw", "-w", "/workspace"])
+                docker_args.extend(["-v", f"{mount_dir}:/workspace:ro", "-w", "/workspace"])
             elif os.path.exists(self.working_dir):
                 abs_dir = os.path.abspath(self.working_dir)
-                docker_args.extend(["-v", f"{abs_dir}:/workspace:rw", "-w", "/workspace"])
+                docker_args.extend(["-v", f"{abs_dir}:/workspace:ro", "-w", "/workspace"])
             else:
                 docker_args.extend(["-w", "/tmp"])
         else:

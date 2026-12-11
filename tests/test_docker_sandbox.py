@@ -97,6 +97,18 @@ def test_shell_tool_docker_command_construction(monkeypatch):
 
 
 @pytest.mark.requires_docker
+def test_docker_sandbox_actually_runs_a_command():
+    """The other container tests pass on any failure, which a missing image also gives: this proves one runs.
+
+    The pinned image once named a digest Docker Hub did not have, and every container test still passed but two."""
+    tool = SandboxedShellTool(enabled=True, timeout_seconds=30.0)
+    res = tool.execute({"command": "cat /etc/alpine-release && echo sandbox-ok"})
+    assert res.success is True, res.error
+    assert res.output["exit_code"] == 0, res.output["stderr"]
+    assert "sandbox-ok" in res.output["stdout"]
+
+
+@pytest.mark.requires_docker
 def test_docker_sandbox_network_isolation():
     """Verify container cannot access external network (--network none)."""
     tool = SandboxedShellTool(enabled=True, timeout_seconds=10.0)
@@ -116,7 +128,8 @@ def test_docker_sandbox_readonly_root_blocks_writes():
     if not tool.is_docker_available():
         pytest.skip("Docker daemon is not running")
 
-    res = tool.execute({"command": "touch /root/evil.txt"})
+    # Not /root: the unprivileged sandbox user cannot even open it, so "Permission denied" would come first
+    res = tool.execute({"command": "touch /evil.txt"})
     assert res.success is True
     assert res.output["exit_code"] != 0
     assert "read-only file system" in res.output["stderr"].lower()
@@ -129,10 +142,11 @@ def test_docker_sandbox_fork_bomb_killed():
     if not tool.is_docker_available():
         pytest.skip("Docker daemon is not running")
 
-    res = tool.execute({"command": ":(){ :|:& };:"})
+    # The sleep keeps the container up while the bomb runs into the limit (without it, the container ends at once)
+    res = tool.execute({"command": ":(){ :|:& };:; sleep 2"})
     assert res.success is True
-    # Either fork error or process killed
-    assert res.output["exit_code"] != 0
+    # The bomb's first shell returns at once, so its exit code says nothing: the limit shows as failed forks, or a kill
+    assert "can't fork" in res.output["stderr"].lower() or res.output["exit_code"] != 0
 
 
 @pytest.mark.requires_docker

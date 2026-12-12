@@ -425,7 +425,7 @@ def part_llm(args: argparse.Namespace, work: str) -> Dict[str, Any]:
         raise RuntimeError("The llm part needs GROQ_API_KEY in the environment.")
     cognition = groq_cognition()
     rows = complaints(args)
-    result: Dict[str, Any] = {"model": os.environ.get("GROQ_MODEL") or "openai/gpt-oss-120b (default)"}
+    result: Dict[str, Any] = {"model": os.environ.get("CDM_LLM_MODEL") or "openai/gpt-oss-120b (default)"}
 
     # Facts read by the LLM on live complaints, with rules on those facts
     log("LLM: facts on live complaints ...")
@@ -478,7 +478,7 @@ def part_agent(args: argparse.Namespace, work: str) -> Dict[str, Any]:
         cmd += ["--llm-base", args.llm_base, "--llm-model", args.llm_model]
     subprocess.run(cmd, check=True, env=env)
     model = (f"{args.llm_model} at {args.llm_base} (the tenant's own LLM; the server has none)" if args.llm_base
-             else os.environ.get("GROQ_MODEL") or "openai/gpt-oss-120b (default)")
+             else os.environ.get("CDM_LLM_MODEL") or "openai/gpt-oss-120b (default)")
     return {"model": model,
             **json.load(open(agent_out, encoding="utf-8"))}
 
@@ -526,9 +526,11 @@ def agent_part(work: str, args: argparse.Namespace) -> None:
     with TestClient(app) as client:
         headers = {"Authorization": f"Bearer {raw_key}"}
         if args.llm_base:
-            # A local server needs no key; the field is required, so a placeholder goes in
+            # The key comes from CDM_CHECK_LLM_KEY, never the command line; a local server needs none, and the
+            # field is required, so a placeholder goes in
+            key = os.environ.get("CDM_CHECK_LLM_KEY") or "local"
             ok(client.put("/v1/tenant/llm", headers=headers,
-                          json={"api_base": args.llm_base, "model_name": args.llm_model, "api_key": "local"}))
+                          json={"api_base": args.llm_base, "model_name": args.llm_model, "api_key": key}))
             result["llm_check"] = ok(client.post("/v1/tenant/llm/check", headers=headers))
         for name in ("SANDBOX_ARCHITECTURE.md", "INSTALLATION.md", "KNOWN_LIMITATIONS.md"):
             with open(os.path.join(REPO, "docs", name), "rb") as f:
@@ -771,7 +773,8 @@ def main() -> int:
     p.add_argument("--llm-unfamiliar", type=int, default=40)
     p.add_argument("--llm-base", help="For the agent part: a tenant LLM's OpenAI-compatible address, e.g. "
                    "http://localhost:11434/v1 (Ollama), used instead of Groq")
-    p.add_argument("--llm-model", help="The tenant LLM's model name, with --llm-base")
+    p.add_argument("--llm-model", help="The tenant LLM's model name, with --llm-base; its API key, if it needs one, "
+                   "is read from CDM_CHECK_LLM_KEY")
     p.add_argument("--render", nargs="+", metavar="RESULTS_JSON",
                    help="Write the document again from saved runs' results.json, without running anything")
     p.add_argument("--agent-part", help=argparse.SUPPRESS)

@@ -248,6 +248,40 @@ def test_groq_refusals_raise_and_bad_requests_are_not_retried(monkeypatch):
     assert len(sent) == 1
 
 
+def _tool_call_refused():
+    r = _Resp(400)
+    r.text = ('{"error":{"message":"Tool choice is none, but model called a tool","type":"invalid_request_error",'
+              '"code":"tool_use_failed","failed_generation":"{\\"name\\": \\"repo_search\\"}"}}')
+    return r
+
+
+def test_a_tool_call_nobody_offered_is_sampled_again_with_the_same_request(monkeypatch):
+    """Found with the agent on gpt-oss-120b: Groq refused an answer given as a native tool call (HTTP 400,
+    tool_use_failed); it was read as 'no JSON schema support', retried once without the format, and the run paused."""
+    from pydantic import BaseModel
+
+    from cdm.llm.base import LLMMessage
+
+    class Answer(BaseModel):
+        decision: str
+
+    p, sent = _groq(monkeypatch, [_tool_call_refused(), _Resp(200, '{"decision": "a"}')])
+    text, _, _ = p._call_structured([LLMMessage(role="user", content="u")], 0.0, Answer)
+    assert text == '{"decision": "a"}'
+    assert len(sent) == 2 and sent[1]["response_format"]["type"] == "json_schema"  # same request, not a fallback
+
+
+def test_a_model_that_keeps_calling_tools_fails_after_bounded_tries(monkeypatch):
+    from cdm.llm import groq_provider
+    from cdm.llm.base import LLMMessage
+
+    tries = groq_provider.TOOL_CALL_RESAMPLES + 1
+    p, sent = _groq(monkeypatch, [_tool_call_refused() for _ in range(tries)] + [_Resp(200)])
+    with pytest.raises(RuntimeError, match="tool call"):
+        p._call_model([LLMMessage(role="user", content="u")], 0.0)
+    assert len(sent) == tries
+
+
 def test_groq_rate_limits_are_waited_out_as_asked(monkeypatch):
     from cdm.llm.base import LLMMessage
 

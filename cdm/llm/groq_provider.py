@@ -22,6 +22,8 @@ logger = logging.getLogger("cdm.llm.groq")
 GROQ_API_BASE = "https://api.groq.com/openai/v1"
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 _TRY_AGAIN = re.compile(r"try again in (?:(\d+)m)?([\d.]+)(ms|s)", re.I)
+# Times a request is sampled again when the model answers with a tool call nobody offered it
+TOOL_CALL_RESAMPLES = 2
 
 
 class _UnsupportedRequest(RuntimeError):
@@ -42,6 +44,14 @@ def rate_limit_wait(resp: Any) -> Optional[float]:
         seconds = float(amount) / (1000.0 if unit.lower() == "ms" else 1.0)
         return seconds + 60.0 * int(minutes or 0)
     return None
+
+
+def error_code(resp: Any) -> Optional[str]:
+    """The error code in an OpenAI-style error body, such as 'tool_use_failed'."""
+    try:
+        return str(json.loads(getattr(resp, "text", "") or "{}").get("error", {}).get("code") or "") or None
+    except (ValueError, AttributeError):
+        return None
 
 
 class GroqProvider(BaseLLMProvider):
@@ -97,7 +107,7 @@ class GroqProvider(BaseLLMProvider):
             payload["reasoning_effort"] = os.environ["CDM_LLM_REASONING_EFFORT"]
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
 
-        failures = waits = 0
+        failures = waits = resamples = 0
         while True:
             try:
                 resp = self._send(f"{self.api_base}/chat/completions", payload, headers)
@@ -123,6 +133,15 @@ class GroqProvider(BaseLLMProvider):
             if 300 <= resp.status_code < 400:
                 # A redirect could lead the API key and the messages somewhere else, so it is never followed
                 raise RuntimeError(f"{self.LABEL} redirected the request (HTTP {resp.status_code}); redirects are not followed.")
+            if resp.status_code == 400 and error_code(resp) == "tool_use_failed":
+                # Some models (gpt-oss) now and then answer with a native tool call though no tool was offered,
+                # and Groq refuses that answer. The request is fine: another sample usually answers in text.
+                resamples += 1
+                if resamples > TOOL_CALL_RESAMPLES:
+                    raise RuntimeError(f"{self.LABEL} model kept answering with a tool call instead of text "
+                                       f"({resamples} tries): {resp.text[:300]}")
+                logger.warning(f"{self.LABEL} model answered with a tool call; asking again (try {resamples + 1}).")
+                continue
             if resp.status_code == 400 and response_format:
                 # Groq words this differently per model; a request that is bad for another reason fails again
                 # on the retry without the format, and is not retried after that

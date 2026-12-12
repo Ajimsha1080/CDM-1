@@ -46,6 +46,19 @@ def rate_limit_wait(resp: Any) -> Optional[float]:
     return None
 
 
+def refused_tool_call(resp: Any) -> Optional[str]:
+    """The tool call Groq refused (its 'failed_generation'), as JSON text, when it is a complete one: an object with
+    a 'name' and 'arguments'. It is the model's real answer, given in its own tool-call format."""
+    try:
+        failed = json.loads(getattr(resp, "text", "") or "{}").get("error", {}).get("failed_generation")
+        call = json.loads(failed) if isinstance(failed, str) else None
+    except (ValueError, AttributeError):
+        return None
+    if isinstance(call, dict) and isinstance(call.get("name"), str) and isinstance(call.get("arguments"), dict):
+        return json.dumps(call)
+    return None
+
+
 def error_code(resp: Any) -> Optional[str]:
     """The error code in an OpenAI-style error body, such as 'tool_use_failed'."""
     try:
@@ -138,6 +151,11 @@ class GroqProvider(BaseLLMProvider):
                 # and Groq refuses that answer. The request is fine: another sample usually answers in text.
                 resamples += 1
                 if resamples > TOOL_CALL_RESAMPLES:
+                    call = refused_tool_call(resp)
+                    if call is not None:
+                        # gpt-oss on Groq answered every try this way: the caller reads the call it meant
+                        logger.warning(f"{self.LABEL} model kept answering with a tool call; using that call as its answer.")
+                        return call, len(json.dumps(payload)) // 4, len(call) // 4
                     raise RuntimeError(f"{self.LABEL} model kept answering with a tool call instead of text "
                                        f"({resamples} tries): {resp.text[:300]}")
                 logger.warning(f"{self.LABEL} model answered with a tool call; asking again (try {resamples + 1}).")

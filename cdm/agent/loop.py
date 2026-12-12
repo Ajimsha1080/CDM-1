@@ -15,7 +15,7 @@ import uuid
 import sqlite3
 import threading
 import logging
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from cdm.llm.base import BaseLLMProvider, LLMMessage
 from cdm.llm.factory import get_llm_provider
@@ -50,6 +50,16 @@ class AgentActionProposal(BaseModel):
     arguments: Dict[str, Any] = Field(default_factory=dict, description="Arguments for tool")
     reason: str = Field(..., description="Reasoning and intent behind proposed action")
     claim_goal_met: bool = Field(default=False, description="Whether LLM believes the task goal is fully achieved")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_tool_call(cls, data: Any) -> Any:
+        """A model's native tool call ({"name", "arguments"}), as gpt-oss on Groq gives it, read as a proposal. It
+        carries no reason, and the record says so; it goes through the policy gate like any other proposal."""
+        if isinstance(data, dict) and "tool" not in data and isinstance(data.get("name"), str):
+            data = {"tool": data["name"], "arguments": data.get("arguments") or {},
+                    "reason": data.get("reason") or "(given as a tool call, without a reason)"}
+        return data
 
 
 class AgentRunState(BaseModel):

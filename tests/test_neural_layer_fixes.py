@@ -282,6 +282,29 @@ def test_a_model_that_keeps_calling_tools_fails_after_bounded_tries(monkeypatch)
     assert len(sent) == tries
 
 
+def test_a_complete_refused_tool_call_is_read_as_the_agents_proposal(monkeypatch):
+    """Found by scripts/real_data_check.py on gpt-oss-20b: every try came back as a native tool call, so the agent
+    could not start. A complete call is used as the answer once resampling has not helped."""
+    from cdm.agent.loop import AgentActionProposal
+    from cdm.llm import groq_provider
+    from cdm.llm.base import LLMMessage
+
+    def refused():
+        r = _Resp(400)
+        r.text = json.dumps({"error": {"code": "tool_use_failed", "failed_generation": json.dumps(
+            {"name": "list_directory", "arguments": {"path": "shop"}})}})
+        return r
+
+    p, sent = _groq(monkeypatch, [refused() for _ in range(groq_provider.TOOL_CALL_RESAMPLES + 1)])
+    resp = p.complete([LLMMessage(role="user", content="u")], schema=AgentActionProposal)
+    proposal = AgentActionProposal.model_validate(json.loads(resp.raw_text))
+    assert proposal.tool == "list_directory" and proposal.arguments == {"path": "shop"}
+    assert "without a reason" in proposal.reason
+    assert len(sent) == groq_provider.TOOL_CALL_RESAMPLES + 1  # sampled again first; no extra request after
+    # CDM's own format is read as before
+    assert AgentActionProposal.model_validate({"tool": "read_file", "arguments": {}, "reason": "r"}).reason == "r"
+
+
 def test_groq_rate_limits_are_waited_out_as_asked(monkeypatch):
     from cdm.llm.base import LLMMessage
 

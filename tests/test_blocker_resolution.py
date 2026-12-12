@@ -438,3 +438,24 @@ def test_blocker5_twelve_decision_reliability_conditions_verified():
         assert prov["used_neural_inference"] is False
         assert prov["neural_score"] is None
         assert prov["heuristic_score"] is not None
+
+
+def test_bad_tool_arguments_go_back_to_the_model_instead_of_stopping_the_run():
+    """Found by scripts/real_data_check.py on gpt-oss-20b: an empty search query stopped the agent for a person. Bad
+    arguments run nothing, so the model is told and tries again; three failures in a row still stop the run."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store = AgentStore(os.path.join(tmpdir, "runs.sqlite"))
+        engine = CognitiveEngine(db_path=os.path.join(tmpdir, "cog.sqlite"))
+        bad = {"tool": "write_file", "arguments": {"content": "missing path"}, "reason": "write", "claim_goal_met": False}
+        loop = AgentControlLoop(llm_provider=MockLLMProvider([bad, bad, bad, bad]), cognitive_engine=engine,
+                                store=store, sandbox_root=tmpdir)
+        run = loop.create_run(goal="Write a file", task_description="Write a file", tenant_id="t")
+
+        first = loop.step(run.run_id)
+        assert first.history[-1]["gate_decision"] == "rejected_schema_validation"
+        assert first.status == "running" and not first.pending_reason
+
+        final = loop.run_until_pause_or_finish(run.run_id, max_steps=6)
+        assert final.status == "waiting_for_approval"
+        assert "consecutive" in final.pending_reason
+        assert sum(h.get("gate_decision") == "rejected_schema_validation" for h in final.history) == 3

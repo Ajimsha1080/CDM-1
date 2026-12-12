@@ -113,6 +113,8 @@ person, with learning shown beside the decision but never changing it.
 - Concurrent cases can no longer read each other's text-meaning predictions; repeated messages no longer crash the
   world model; unknown facts alone no longer make every case unfamiliar.
 - Stuck and interrupted runs, LLM outages, failed commands counted as success, and a retraining crash.
+- Bad tool arguments go back to the model as a failed step instead of stopping the run for a person: an empty search
+  query stopped the agent. Three failures in a row still stop it.
 - When resampling does not help, a complete tool call the model kept giving (gpt-oss on Groq) is read as the agent's
   proposal, marked as given without a reason; it goes through the policy gate like any other.
 - A read-only agent step is no longer held for approval by the decision core's risk for the task's wording: asked to

@@ -929,8 +929,15 @@ class AgentControlLoop:
                 "decision_provenance": dec_prov,
             })
             run.step_count += 1
-            run.status = "waiting_for_approval"
-            run.pending_reason = err_msg
+            if gate_decision == "rejected_schema_validation":
+                # Bad arguments run nothing: the model reads the error in its history and tries again, like after a
+                # failed step, and three failures in a row still stop the run for a person. Waiting for approval here
+                # stopped an agent at an empty search query.
+                run.status = "running"
+                run.pending_reason = None
+            else:
+                run.status = "waiting_for_approval"
+                run.pending_reason = err_msg
 
             if working_state.active_goals and gate_decision in ("rejected_schema_validation", "rejected_world_state_preconditions"):
                 replan_candidates = [a for a in candidate_tools if a != proposed.tool]

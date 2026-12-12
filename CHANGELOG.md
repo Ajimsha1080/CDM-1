@@ -113,6 +113,8 @@ person, with learning shown beside the decision but never changing it.
 - Concurrent cases can no longer read each other's text-meaning predictions; repeated messages no longer crash the
   world model; unknown facts alone no longer make every case unfamiliar.
 - Stuck and interrupted runs, LLM outages, failed commands counted as success, and a retraining crash.
+- Document answers fold word forms ('sandboxed' matches 'sandbox', 'shipped' matches 'ship'): on CDM's own documents
+  the question on the sandbox user found the right passage only after this.
 - The Groq provider samples a request again (at most twice) when the model answers with a tool call nobody offered
   (HTTP 400 `tool_use_failed`, seen with `gpt-oss-120b` in agent runs); it was read as missing JSON-schema support
   and the run paused.

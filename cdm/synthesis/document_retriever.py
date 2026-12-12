@@ -43,13 +43,32 @@ _STOPWORDS = frozenset(
 MIN_LEXICAL_MATCH = 0.30
 
 
+def _stem(w: str) -> str:
+    """A light stem, the same for a word's common forms: 'sandboxed' and 'sandbox', 'shipped' and 'ship', 'passages'
+    and 'passage'. On CDM's own documents, "Which user do sandboxed commands run as?" missed the passage on the
+    sandbox user because 'sandboxed' did not match 'sandbox'."""
+    if w.isdigit():
+        return w
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        w = w[:-1]
+    for suffix in ("ing", "ed"):
+        if len(w) > len(suffix) + 3 and w.endswith(suffix):
+            w = w[: -len(suffix)]
+            if len(w) > 3 and w[-1] == w[-2] and w[-1] not in "lsz":
+                w = w[:-1]  # 'shipp' -> 'ship'
+            break
+    if len(w) > 4 and w.endswith("e"):
+        w = w[:-1]  # 'configure' and 'configur(ed)' meet
+    return w
+
+
 def _content_terms(text: str) -> set:
-    """The words that carry meaning, plurals folded: 'versions' matches 'version'. Numbers stay: 'tier 1'."""
+    """The words that carry meaning, stemmed: 'versions' matches 'version'. Numbers stay: 'tier 1'."""
     terms = set()
     for w in re.findall(r"[a-z0-9]+", text.lower()):
         if w in _STOPWORDS or (len(w) < 2 and not w.isdigit()):
             continue
-        terms.add(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+        terms.add(_stem(w))
     return terms
 
 

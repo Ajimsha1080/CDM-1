@@ -119,3 +119,19 @@ def test_the_title_and_short_numbers_count():
     r.index_document({"doc_id": "OPS", "title": "Operations", "chunks": ["Standard health checks run every minute."]}, tenant_id="t")
     found = r.retrieve("What is the standard SLA policy for tier 1 customer tickets?", tenant_id="t")
     assert found and found[0].content.startswith("Tier-1")
+
+
+def test_word_forms_match_and_the_right_passage_ranks_first():
+    """Found by scripts/real_data_check.py on CDM's own documents: "Which user do sandboxed commands run as?" ranked a
+    passage on sandboxed tools first, because 'sandboxed' did not match 'sandbox' in the passage naming the user."""
+    from cdm.synthesis.document_retriever import _content_terms
+
+    assert _content_terms("sandboxed commands, shipped orders, passages") == _content_terms("sandbox command ship order passage")
+    r = DocumentKnowledgeRetriever(load_demo_documents=False)
+    r.index_document({"doc_id": "LIMITS", "title": "Known limitations", "chunks": [
+        "Sandboxed tools (shell, file I/O, network HTTP) run under strict process isolation and timeout limits."]},
+        tenant_id="t")
+    r.index_document({"doc_id": "SANDBOX", "title": "Sandbox architecture", "chunks": [
+        "The sandbox container runs each command as the unprivileged user 65534 (nobody)."]}, tenant_id="t")
+    top = r.retrieve("Which user do sandboxed commands run as?", top_k=1, tenant_id="t")
+    assert top and "65534" in top[0].content

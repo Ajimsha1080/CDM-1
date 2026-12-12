@@ -20,7 +20,10 @@
    - Each workflow starts at autonomy level 0 (shadow). Levels are reported only; no workflow acts without a person.
    - Meaning-based matching of past cases (`CDM_SEMANTIC_PRECEDENTS=1`, which needs a text encoder) is opt-in. Measured on those messages, the most similar past message gave the right answer to a fact 0.52-0.61 of the time with an encoder (mean per domain), against 0.46-0.48 for always giving the most common answer: one message often mixes several facts. It helps a little on synthetic messages and is not shown to help on real ones.
 
-4. **External LLM Dependency for General Language Reasoning**:
+4. **Document Answers Match Words**:
+   - Without the LLM for document answers (`CDM_LLM_COGNITION`) and semantic document search (`CDM_SEMANTIC_DOC_SEARCH`), a question finds passages by the words it shares with them, word forms folded ('sandboxed' matches 'sandbox'). A passage that answers in other words can be missed: on CDM's own documents, "Is network access allowed inside the sandbox container?" ranked a passage about Docker access above the one saying `--network none` ([REAL_DATA_CHECK.md](REAL_DATA_CHECK.md)).
+
+5. **External LLM Dependency for General Language Reasoning**:
    - For unstructured open-domain dialogue or freeform text synthesis, CDM-1 uses the tenant's own OpenAI-compatible LLM, or the server's Groq model (`openai/gpt-oss-120b` by default). How well an LLM reads a domain's messages is measured per tenant with `POST /v1/workflows/{name}/llm-check`.
    - In offline environments where no external LLM API or local LLM server is accessible, autonomous plan proposal generation relies on pre-compiled tool schemas and structured cognitive templates.
 

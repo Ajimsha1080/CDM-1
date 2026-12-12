@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 try:
     __version__ = importlib.metadata.version("cdm-1")
 except Exception:
-    __version__ = "0.1.0"
+    __version__ = "1.1.0"
 
 __all__ = [
     "CognitiveDecisionModel",

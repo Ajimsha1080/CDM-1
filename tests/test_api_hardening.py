@@ -20,12 +20,12 @@ def auth_headers():
 
 
 def test_api_version_matches_package(client):
-    """Verifies that /v1/version returns package version 0.1.0."""
+    """Verifies that /v1/version returns package version 1.1.0."""
     resp = client.get("/v1/version")
     assert resp.status_code == 200
     data = resp.json()
     assert data["version"] == __version__
-    assert data["version"] == "0.1.0"
+    assert data["version"] == "1.1.0"
 
 
 def test_payload_larger_than_1mb_rejected_413(client):

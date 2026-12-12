@@ -78,3 +78,6 @@ next-env.d.ts
 experiments/release/
 # The removed refund reader's saved heads (kept locally only)
 experiments/refund_reader_*/
+
+# Public data downloaded by scripts/real_data_check.py
+real_data_cache/

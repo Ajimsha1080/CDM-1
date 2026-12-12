@@ -67,6 +67,10 @@ person, with learning shown beside the decision but never changing it.
   network, world model and report. Honours `Retry-After`; retries reads only after a lost connection.
 - **Playground**: a Workflows & LLM page (tenant LLM settings, pack editor, case review, decided cases, outcomes,
   erasure, learning panel, rule check, unfamiliar-case reviews).
+- **Real-data check** (`scripts/real_data_check.py`, [docs/REAL_DATA_CHECK.md](docs/REAL_DATA_CHECK.md)): runs CDM on
+  public data (CFPB consumer complaints, GitHub issues from GH Archive) as history and live cases, with the rule
+  check, the network, the world model and the pilot report; with `GROQ_API_KEY`, also the LLM's facts, unfamiliar-case
+  reviews, document answers and agent tasks. The document is written from the run.
 - Training export for any workflow, carrying the recorded outcome and gated by consent.
 - [docs/WORKFLOWS.md](docs/WORKFLOWS.md): how a business connects its LLM, defines a pack, reviews cases and
   earns trust.

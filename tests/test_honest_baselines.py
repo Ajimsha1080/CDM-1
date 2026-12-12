@@ -147,3 +147,39 @@ def test_retraining_compares_each_decision_on_cases_neither_network_saw():
     _, ev = train(cases, hashed_words, HASHED_ENCODER, previous=first, previous_through=cases[79].decided_at)
     against = ev["against_previous"]
     assert against["cases"] >= 6 and 0 <= against["new_per_decision"] <= 1 and 0 <= against["previous_per_decision"] <= 1
+
+
+def test_autonomy_is_not_earned_by_agreement_below_always_proposing_the_most_common_action():
+    """Found on 1,000 real CFPB complaints: the rules matched people on 84% and reached 'suggest', where always
+    proposing 'close with explanation' would have matched 86%."""
+    from cdm.learning.autonomy import autonomy
+
+    below = {"proposals_judged": 970, "agreement_rate": 0.84, "baseline_action": "close_with_explanation",
+             "baseline_agreement": 0.86}
+    level = autonomy(below, None, uses_llm=False)
+    assert level["level"] == 0
+    assert "close_with_explanation" in level["next_level_needs"]["suggest"][0]
+    assert level["evidence"]["baseline_agreement"] == 0.86
+    # Not below the baseline is enough: where people always choose one action, proposing it is right
+    assert autonomy(dict(below, agreement_rate=0.86), None, uses_llm=False)["level"] == 1
+    assert autonomy(dict(below, agreement_rate=0.9), None, uses_llm=False)["level"] == 1
+
+
+def test_stats_score_the_baseline_on_the_cases_with_a_proposal(tmp_path):
+    store = HumanDecisionStore(str(tmp_path / "h.db"))
+
+    def case(proposed, chosen, imported=False):
+        c = store.create(tenant_id="t", workflow="w", text="m", details={},
+                         assessment={"facts": {}, "imported": imported}, proposed_action=proposed, training_allowed=True)
+        store.decide("t", c.case_id, chosen, "jo@key:k1")
+
+    for _ in range(8):
+        case("explain", "explain")
+    case("refund", "explain")
+    case("explain", "refund")
+    case("human_review", "explain")  # no proposal: not judged, but its decision counts towards the most common
+    for _ in range(5):
+        case("refund", "refund", imported=True)  # imported history counts for neither
+    s = store.stats("t", "w")
+    assert s["proposals_judged"] == 10 and s["agreement_rate"] == 0.8
+    assert s["baseline_action"] == "explain" and s["baseline_agreement"] == 0.9

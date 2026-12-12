@@ -333,6 +333,12 @@ class HumanDecisionStore:
         decided = [r for r in rows if r["status"] == "decided"]
         judged = [r for r in decided if r["proposed_action"] not in ("act_human_review", "human_review")]
         agreed = sum(r["proposed_action"] == r["human_action"] for r in judged)
+        # Always proposing what people chose most often, scored on the same cases: agreement is worth something only
+        # where it is not below this (on real complaints, 84% agreement was below the 86% this scored)
+        counts: Dict[str, int] = {}
+        for r in decided:
+            counts[r["human_action"]] = counts.get(r["human_action"], 0) + 1
+        top = max(sorted(counts), key=counts.get) if counts else None
         # Answers the AI read from the message, compared with what the reviewer said. Caller-stated facts are excluded.
         checked = confirmed = 0
         for r in decided:
@@ -350,6 +356,8 @@ class HumanDecisionStore:
             "proposals_judged": len(judged),
             "agreed": agreed,
             "agreement_rate": round(agreed / len(judged), 4) if judged else None,
+            "baseline_action": top,
+            "baseline_agreement": round(sum(r["human_action"] == top for r in judged) / len(judged), 4) if judged else None,
             "ai_facts_checked": checked,
             "ai_facts_confirmed": confirmed,
             "ai_fact_accuracy": round(confirmed / checked, 4) if checked else None,

@@ -113,6 +113,8 @@ person, with learning shown beside the decision but never changing it.
 - Concurrent cases can no longer read each other's text-meaning predictions; repeated messages no longer crash the
   world model; unknown facts alone no longer make every case unfamiliar.
 - Stuck and interrupted runs, LLM outages, failed commands counted as success, and a retraining crash.
+- Autonomy is no longer earned by agreement below always proposing the most common decision on the same cases: on
+  real complaints, rules agreeing 84% reached 'suggest' where that baseline scored 86%.
 - Rule results are no longer labelled neural, and choice confidence is no longer called calibrated.
 
 ### Security

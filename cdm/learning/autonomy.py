@@ -4,6 +4,9 @@ Level 0 (shadow): every new workflow. Proposals are recorded; a reviewer may cho
 Level 1 (suggest): proposals are shown to the reviewer.
 Level 2 (auto-eligible): the evidence would support acting alone on low-risk cases. This is reported only: the
 engine still waits for a person on every case, and acting alone is left to the business to switch on deliberately.
+
+Agreement earns a level only where it is not below always proposing the action people chose most often, on the same
+cases: where one action dominates, a high agreement can come from proposing it every time.
 """
 
 from typing import Any, Dict, List, Optional
@@ -23,6 +26,10 @@ def _unmet(level: int, stats: Dict[str, Any], llm_check: Optional[Dict[str, Any]
         unmet.append(f"{judged} of {need['judged']} decided cases with a proposal.")
     elif agreement is None or agreement < need["agreement"]:
         unmet.append(f"People agreed with {agreement or 0:.0%} of proposals; {need['agreement']:.0%} needed.")
+    elif stats.get("baseline_agreement") is not None and agreement < stats["baseline_agreement"]:
+        # High agreement can come from one action dominating: the proposals must do at least as well as proposing it
+        unmet.append(f"People agreed with {agreement:.0%} of proposals, but always proposing "
+                     f"'{stats.get('baseline_action')}' would have matched {stats['baseline_agreement']:.0%} of the same cases.")
     if uses_llm:
         if llm_check is None:
             unmet.append("The LLM has not been checked on labelled messages (POST .../llm-check).")
@@ -53,6 +60,8 @@ def autonomy(stats: Dict[str, Any], llm_check: Optional[Dict[str, Any]], uses_ll
         "evidence": {
             "proposals_judged": stats.get("proposals_judged", 0),
             "agreement_rate": stats.get("agreement_rate"),
+            "baseline_action": stats.get("baseline_action"),
+            "baseline_agreement": stats.get("baseline_agreement"),
             "ai_facts_checked": stats.get("ai_facts_checked", 0),
             "ai_fact_accuracy": stats.get("ai_fact_accuracy"),
             "llm_check_accuracy": (llm_check or {}).get("accuracy"),

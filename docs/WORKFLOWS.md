@@ -166,6 +166,10 @@ either, levels that need a passed check wait for a new one.
 | 1 | suggest | 50 decided proposals, 80% agreement; with an LLM: a passed check at 90% and 90% of 20+ AI answers confirmed by reviewers |
 | 2 | auto_eligible | 500 decided proposals, 95% agreement; with an LLM: 95% on the check and on 200+ confirmed answers |
 
+At either level, agreement must also be no lower than always proposing the decision people chose most often would
+have scored on the same cases (`baseline_agreement`): where one decision dominates, proposing it every time agrees
+often without telling cases apart.
+
 Levels are reported only (`acts_alone` is always `false`): every case still waits for a person.
 
 ## 5. Learn from your own decisions

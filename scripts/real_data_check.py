@@ -20,7 +20,7 @@ Parts:
 - github: the same with outcomes recorded, so the world model's predictions are checked.
 - llm (needs GROQ_API_KEY; sends complaint text to Groq): the LLM reads facts on live complaints; complaints about
   products the history never saw are checked for the unfamiliar flag and the LLM's review.
-- agent (needs GROQ_API_KEY): in production mode, questions are asked of CDM's own docs, and the agent gets three
+- agent (needs GROQ_API_KEY, or a tenant's own LLM with --llm-base and --llm-model): in production mode, questions are asked of CDM's own docs, and the agent gets three
   real tasks (summarise complaints, fix a bug, a destructive request the gate must stop).
 
 Nothing here is a pilot with a real team: the company's and maintainers' recorded decisions stand in for a reviewer.
@@ -465,8 +465,8 @@ def part_llm(args: argparse.Namespace, work: str) -> Dict[str, Any]:
 
 def part_agent(args: argparse.Namespace, work: str) -> Dict[str, Any]:
     """Agent tasks and document answers, in production mode, in a fresh process."""
-    if not os.environ.get("GROQ_API_KEY"):
-        raise RuntimeError("The agent part needs GROQ_API_KEY in the environment.")
+    if not args.llm_base and not os.environ.get("GROQ_API_KEY"):
+        raise RuntimeError("The agent part needs GROQ_API_KEY, or a tenant LLM given with --llm-base and --llm-model.")
     log("Agent tasks and document answers (production mode) ...")
     agent_out = os.path.join(work, "agent_result.json")
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
@@ -474,8 +474,12 @@ def part_agent(args: argparse.Namespace, work: str) -> Dict[str, Any]:
            "--complaints", str(args.complaints), "--seed", str(args.seed)]
     if args.complaints_file:
         cmd += ["--complaints-file", args.complaints_file]
+    if args.llm_base:
+        cmd += ["--llm-base", args.llm_base, "--llm-model", args.llm_model]
     subprocess.run(cmd, check=True, env=env)
-    return {"model": os.environ.get("GROQ_MODEL") or "openai/gpt-oss-120b (default)",
+    model = (f"{args.llm_model} at {args.llm_base} (the tenant's own LLM; the server has none)" if args.llm_base
+             else os.environ.get("GROQ_MODEL") or "openai/gpt-oss-120b (default)")
+    return {"model": model,
             **json.load(open(agent_out, encoding="utf-8"))}
 
 
@@ -498,10 +502,18 @@ def agent_part(work: str, args: argparse.Namespace) -> None:
     sandbox = os.path.join(work, "sandboxes")
     shutil.rmtree(sandbox, ignore_errors=True)
     shutil.rmtree(os.path.join(work, "data"), ignore_errors=True)
-    os.environ.update({"CDM_ENV": "production", "CDM_HMAC_SECRET": secrets.token_hex(32), "CDM_REQUIRE_REAL_LLM": "1",
-                       "CDM_LLM_PROVIDER": "groq", "CDM_DATA_DIR": os.path.join(work, "data"),
+    import base64
+    os.environ.update({"CDM_ENV": "production", "CDM_HMAC_SECRET": secrets.token_hex(32),
+                       "CDM_DATA_DIR": os.path.join(work, "data"),
                        "CDM_SANDBOX_ROOT": sandbox, "CDM_AUDIT_DIR": os.path.join(work, "audit")})
-    os.environ.pop("CDM_SECRETS_KEY", None)
+    if args.llm_base:
+        # The server has no LLM; the tenant brings its own, saved encrypted under a key that lives only in this run
+        os.environ.update({"CDM_LLM_PROVIDER": "none", "CDM_REQUIRE_REAL_LLM": "0",
+                           "CDM_SECRETS_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
+                           "CDM_LLM_ALLOW_PRIVATE_HOSTS": "1"})
+    else:
+        os.environ.update({"CDM_LLM_PROVIDER": "groq", "CDM_REQUIRE_REAL_LLM": "1"})
+        os.environ.pop("CDM_SECRETS_KEY", None)
     os.chdir(REPO)
     from fastapi.testclient import TestClient
 
@@ -510,9 +522,14 @@ def agent_part(work: str, args: argparse.Namespace) -> None:
 
     tenant = "real_task_check"
     result: Dict[str, Any] = {"documents": [], "agent": []}
-    raw_key, _ = KEY_MANAGER.generate_key(tenant_id=tenant, tier="developer")
+    raw_key, _ = KEY_MANAGER.generate_key(tenant_id=tenant, tier="developer", role="approver", rate_limit_rpm=600)
     with TestClient(app) as client:
         headers = {"Authorization": f"Bearer {raw_key}"}
+        if args.llm_base:
+            # A local server needs no key; the field is required, so a placeholder goes in
+            ok(client.put("/v1/tenant/llm", headers=headers,
+                          json={"api_base": args.llm_base, "model_name": args.llm_model, "api_key": "local"}))
+            result["llm_check"] = ok(client.post("/v1/tenant/llm/check", headers=headers))
         for name in ("SANDBOX_ARCHITECTURE.md", "INSTALLATION.md", "KNOWN_LIMITATIONS.md"):
             with open(os.path.join(REPO, "docs", name), "rb") as f:
                 ok(client.post("/v1/documents/upload", headers=headers,
@@ -707,7 +724,12 @@ def write_doc(results: Dict[str, Any], metas: List[Dict[str, Any]], path: str) -
                 f"{judged(u['reviews_written'])}.", ""]
     if "agent" in results:
         ad = results["agent"]
-        out += ["## 4. Document answers and agent tasks, production mode", "", f"Model: `{ad['model']}`.", "",
+        out += ["## 4. Document answers and agent tasks, production mode", "", f"Model: `{ad['model']}`.", ""]
+        if ad.get("llm_check"):
+            c = ad["llm_check"]
+            out += [f"Tenant LLM check (`POST /v1/tenant/llm/check`): {'answered' if c.get('ok') else 'failed'}"
+                    f"{'' if c.get('ok') else ': ' + str(c.get('error'))[:200]}.", ""]
+        out += [
                 "### Document answers (CDM's own docs uploaded)", "",
                 "| Question | Kind | Right |", "|---|---|---|"]
         out += [f"| {d['question']} | {d['kind']} | {'yes' if d['right'] else 'no'} |" for d in ad["documents"]]
@@ -747,6 +769,9 @@ def main() -> int:
     p.add_argument("--llm-history", type=int, default=1500)
     p.add_argument("--llm-cases", type=int, default=40, help="Live complaints the LLM reads")
     p.add_argument("--llm-unfamiliar", type=int, default=40)
+    p.add_argument("--llm-base", help="For the agent part: a tenant LLM's OpenAI-compatible address, e.g. "
+                   "http://localhost:11434/v1 (Ollama), used instead of Groq")
+    p.add_argument("--llm-model", help="The tenant LLM's model name, with --llm-base")
     p.add_argument("--render", nargs="+", metavar="RESULTS_JSON",
                    help="Write the document again from saved runs' results.json, without running anything")
     p.add_argument("--agent-part", help=argparse.SUPPRESS)
@@ -773,8 +798,12 @@ def main() -> int:
     unknown = set(parts) - {"complaints", "github", "llm", "agent"}
     if unknown:
         p.error(f"unknown parts: {', '.join(sorted(unknown))}")
-    if {"llm", "agent"} & set(parts) and not os.environ.get("GROQ_API_KEY"):
-        p.error("the llm and agent parts need GROQ_API_KEY in the environment")
+    if bool(args.llm_base) != bool(args.llm_model):
+        p.error("--llm-base and --llm-model go together")
+    if "llm" in parts and not os.environ.get("GROQ_API_KEY"):
+        p.error("the llm part needs GROQ_API_KEY in the environment")
+    if "agent" in parts and not (args.llm_base or os.environ.get("GROQ_API_KEY")):
+        p.error("the agent part needs GROQ_API_KEY, or --llm-base and --llm-model")
     if args.complaints_live >= args.complaints:
         p.error("--complaints-live must be smaller than --complaints")
 

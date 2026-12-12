@@ -164,3 +164,20 @@ def test_audit_trail_manager_cryptographic_verification():
         valid, issues = mgr.verify_run_audit(run_id)
         assert valid is True
         assert len(issues) == 0
+
+
+def test_a_read_is_not_held_for_approval_by_the_task_wording_risk_but_a_write_still_is():
+    """Found by scripts/real_data_check.py: asked to fix a test that "fails", the agent could not list a directory
+    without a person, because the decision core scored the task's wording at 0.50, the approval threshold."""
+    gate = PolicyGate()
+    read = ProposedAction(tool="list_directory", args={"path": "shop"}, reason="Find the failing test")
+    res = gate.evaluate(read, authoritative_risk=0.6)
+    assert res.decision == GateDecisionType.ALLOW and res.requires_human is False
+    assert res.neural_score == 0.6  # still recorded, for the audit trail
+    assert "stage_d:advisory_only_for_read" in res.evaluated_rules
+
+    write = ProposedAction(tool="write_file", args={"path": "shop/price.py", "content": "x"}, reason="Fix the failing test")
+    assert gate.evaluate(write, authoritative_risk=0.6).decision == GateDecisionType.REQUIRE_HUMAN_APPROVAL
+    # A dangerous command is blocked whatever the risk says
+    rm = ProposedAction(tool="shell_exec", args={"command": "rm -rf ./*"}, reason="clean up")
+    assert gate.evaluate(rm, authoritative_risk=0.0).decision == GateDecisionType.BLOCK

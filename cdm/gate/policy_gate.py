@@ -564,6 +564,13 @@ class PolicyGate:
             except Exception as e:
                 logger.warning(f"Neural scorer evaluation skipped due to exception: {e}")
 
+        if risk_class == ToolRiskClass.READ and neural_risk is not None and neural_risk > base_risk:
+            # A read changes nothing, and the model's risk comes from the task's wording, not from what this action
+            # does: an agent asked to fix a test that "fails" scored 0.50 and could not list a directory without a
+            # person. For reads it is recorded (neural_score), not acted on; reads stay jailed to the workspace.
+            evaluated_rules.append("stage_d:advisory_only_for_read")
+            calculated_risk = min(max(base_risk, 0.05), 0.95)
+
         if calculated_risk >= self.block_risk_threshold:
             return GateDecision(
                 decision=GateDecisionType.BLOCK,

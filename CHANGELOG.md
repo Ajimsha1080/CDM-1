@@ -113,6 +113,9 @@ person, with learning shown beside the decision but never changing it.
 - Concurrent cases can no longer read each other's text-meaning predictions; repeated messages no longer crash the
   world model; unknown facts alone no longer make every case unfamiliar.
 - Stuck and interrupted runs, LLM outages, failed commands counted as success, and a retraining crash.
+- A read-only agent step is no longer held for approval by the decision core's risk for the task's wording: asked to
+  fix a test that "fails", the agent could not list a directory without a person. The risk is still recorded; writes,
+  commands and network calls still need approval.
 - Document answers fold word forms ('sandboxed' matches 'sandbox', 'shipped' matches 'ship'): on CDM's own documents
   the question on the sandbox user found the right passage only after this.
 - The Groq provider samples a request again (at most twice) when the model answers with a tool call nobody offered

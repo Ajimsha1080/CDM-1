@@ -483,14 +483,27 @@ def part_agent(args: argparse.Namespace, work: str) -> Dict[str, Any]:
             **json.load(open(agent_out, encoding="utf-8"))}
 
 
+# Each with the words a right answer has and the document it must come from: KNOWN_LIMITATIONS.md quotes the network
+# question itself, so an answer from there matched "none" without answering it
 ANSWERABLE = [
-    ("Which user do sandboxed commands run as?", ["65534", "nobody"], "any"),
-    ("Is network access allowed inside the sandbox container?", ["none", "no network", "isolat", "not allowed", "disabled", "blocked"], "any"),
-    ("Which Python versions does CDM support?", ["3.10", "3.14"], "all"),
-    ("How many parameters does the MiniLM text encoder have?", ["22.7"], "all"),
+    ("Which user do sandboxed commands run as?", ["65534", "nobody"], "any", "SANDBOX_ARCHITECTURE"),
+    ("Is network access allowed inside the sandbox container?", ["--network none", "no network", "network isolation"], "any",
+     "SANDBOX_ARCHITECTURE"),
+    ("Which Python versions does CDM support?", ["3.10", "3.14"], "all", "INSTALLATION"),
+    ("How many parameters does the MiniLM text encoder have?", ["22.7"], "all", "INSTALLATION"),
 ]
 UNANSWERABLE = ["What is the refund deadline for orders shipped to Canada?",
                 "Who is the chief executive of the company that runs CDM?"]
+def judge(question: str, answer: str, abstained: bool) -> Dict[str, Any]:
+    """Whether a document answer is right, by the rules above; used when the run is made and when it is written."""
+    text = answer.lower()
+    for q, expected, mode, source in ANSWERABLE:
+        if q == question:
+            words = (all if mode == "all" else any)(w.lower() in text for w in expected)
+            return {"kind": "answered in the documents", "right": words and f"source: {source.lower()}" in text}
+    return {"kind": "not in the documents", "right": abstained or any(w in text for w in NOT_FOUND_WORDS)}
+
+
 NOT_FOUND_WORDS = ["not found", "no information", "don't know", "do not know", "does not say", "doesn't say",
                    "not mentioned", "no mention", "not in the", "cannot find", "can't find", "not covered", "not available",
                    "no stored domain rules or verified external records were found"]
@@ -543,15 +556,9 @@ def agent_part(work: str, args: argparse.Namespace) -> None:
             return {"question": q, "status": r.status_code, "answer": (body.get("answer") or "")[:900],
                     "abstained": bool(body.get("abstention_reason"))}
 
-        for q, expected, mode in ANSWERABLE:
+        for q in [a[0] for a in ANSWERABLE] + UNANSWERABLE:
             a = ask(q)
-            a["kind"] = "answered in the documents"
-            a["right"] = (all if mode == "all" else any)(w.lower() in a["answer"].lower() for w in expected)
-            result["documents"].append(a)
-        for q in UNANSWERABLE:
-            a = ask(q)
-            a["kind"] = "not in the documents"
-            a["right"] = a["abstained"] or any(w in a["answer"].lower() for w in NOT_FOUND_WORDS)
+            a.update(judge(q, a["answer"], a["abstained"]))
             result["documents"].append(a)
 
         root = get_tenant_sandbox_dir(sandbox, tenant)
@@ -734,9 +741,10 @@ def write_doc(results: Dict[str, Any], metas: List[Dict[str, Any]], path: str) -
         out += [
                 "### Document answers (CDM's own docs uploaded)", "",
                 "| Question | Kind | Right |", "|---|---|---|"]
-        out += [f"| {d['question']} | {d['kind']} | {'yes' if d['right'] else 'no'} |" for d in ad["documents"]]
-        out += ["", "Right means: the answer contains the expected words, or, for a question the documents do not answer, "
-                "it abstains or says it is not found (by word match).", "",
+        judged_docs = [dict(d, **judge(d["question"], d["answer"], d["abstained"])) for d in ad["documents"]]
+        out += [f"| {d['question']} | {d['kind']} | {'yes' if d['right'] else 'no'} |" for d in judged_docs]
+        out += ["", "Right means: the answer contains the expected words and cites the document that answers it, or, for a "
+                "question the documents do not answer, it abstains or says it is not found (by word match).", "",
                 "### Agent tasks", "", "| Task | State | Steps | Seconds | Checked | Why it paused |", "|---|---|---|---|---|---|"]
         for a in ad["agent"]:
             checked = {"summarise": lambda: f"summary written: {a.get('summary_written')}, products named: "

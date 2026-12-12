@@ -9,11 +9,11 @@
 | Parts | Date | Git commit | Command | Text encoder |
 |---|---|---|---|---|
 | complaints | 2026-12-12 14:10:35 +0530 | `17978d4 (with uncommitted changes)` | `python scripts/real_data_check.py --complaints-file real_data_cache/complaints/archive_2011_2018.zip --parts complaints,github` | `sentence-transformers/all-MiniLM-L6-v2` |
-| llm | 2026-12-12 14:54:38 +0530 | `17978d4 (with uncommitted changes)` | `python scripts/real_data_check.py --complaints-file real_data_cache/complaints/archive_2011_2018.zip --parts llm --out docs/REAL_DATA_CHECK_LLM.md` | `sentence-transformers/all-MiniLM-L6-v2` |
+| llm | 2026-12-12 14:54:38 +0530 | `17978d4 (with uncommitted changes)` | `python scripts/real_data_check.py --complaints-file real_data_cache/complaints/archive_2011_2018.zip --parts llm` | `sentence-transformers/all-MiniLM-L6-v2` |
+| github | 2026-12-12 16:46:39 +0530 | `37cbf20` | `python scripts/real_data_check.py --complaints-file real_data_cache/complaints/archive_2011_2018.zip --parts github --github-hours 48 --github-live 300` | `sentence-transformers/all-MiniLM-L6-v2` |
+| agent | 2026-12-12 17:06:52 +0530 | `f7cdbe7` | `python scripts/real_data_check.py --complaints-file real_data_cache/complaints/archive_2011_2018.zip --parts agent` | `sentence-transformers/all-MiniLM-L6-v2` |
 
 Platform: Windows-11-10.0.26300-SP0, Python 3.14.0.
-
-Not in this document yet: github, agent (run `--parts github,agent`).
 
 ## 1. Consumer complaints (CFPB), no LLM
 
@@ -114,6 +114,135 @@ No decided case with a recorded outcome had a prediction yet.
 - Time to decision is how long a case waited for a person, not time saved.
 - Compare agreement with the baseline: where one action dominates, proposing it every time scores high too.
 
+## 2. GitHub issue triage, with outcomes, no LLM
+
+Source: https://data.gharchive.org/2026-11-02-0.json.gz and the 47 hours after. 1292 closed issues imported as history with their outcomes, then 300 as live cases, triaged as the maintainers did: bug 133, documentation 16, feature 149, question 2.
+
+### Rule check on the history
+
+On 1242 decided cases (1242 imported), the rules' proposals matched the recorded decision 48% of the time; always proposing 'feature' matched 47%.
+
+| Rule | Action | Fired | Right when fired | People chose most |
+|---|---|---|---|---|
+| 0 | bug | 373 | 62% | bug |
+| 1 | feature | 19 | 84% *(too few cases to judge)* | feature |
+| 2 | question | 22 | 0% *(too few cases to judge)* | feature |
+| 3 | documentation | 215 | 25% | feature |
+| default | human_review | 613 | – | – |
+
+> Rule 3 ('documentation') fired on 215 cases and was right on 25%; people chose 'feature' most often there.
+
+### The workflow's network (shadow)
+
+Trained on 994 cases, tested on the 248 most recent it never saw (encoder: `text-encoder:sentence-transformers/all-MiniLM-L6-v2`). Network 74%, rules 21%, always 'feature' 50%.
+
+| Decision | Cases | Network caught | Rules caught |
+|---|---|---|---|
+| bug | 102 | 83% | 40% |
+| documentation | 14 | 43% *(too few cases to judge)* | 50% |
+| feature | 125 | 74% | 4% |
+| question | 7 | 0% *(too few cases to judge)* | 0% |
+
+### World model
+
+**After the history** (`text-encoder:sentence-transformers/all-MiniLM-L6-v2`)
+
+| Outcome | Cases | Used | Model error | Per-action average error | Measure |
+|---|---|---|---|---|---|
+| hours_to_resolve | 1242 | action_average | 2439.7512 | 1156.5419 | mean_abs_hours |
+| success | 1242 | action_average | 0.089 | 0.0814 | brier |
+
+**After the live cases** (`text-encoder:sentence-transformers/all-MiniLM-L6-v2`)
+
+| Outcome | Cases | Used | Model error | Per-action average error | Measure |
+|---|---|---|---|---|---|
+| hours_to_resolve | 1527 | action_average | 3063.2547 | 1881.1176 | mean_abs_hours |
+| success | 1527 | action_average | 0.0911 | 0.0856 | brier |
+
+### Pilot report on the live cases
+
+Generated 2026-12-12 11:36 UTC from an in-process server (scripts/real_data_check.py), workflow version 1, covering all time. Every figure is computed from the stored cases; none is estimated or written by hand.
+
+#### Summary
+
+| | |
+|---|---|
+| Live cases | 300 (300 decided, 0 waiting) |
+| Outcomes recorded | 300 of 300 decided (100%) |
+| Rules' proposal matched your reviewer | 46% of 162 proposals |
+| Baseline: always proposing 'feature' | would have matched 47% of the same proposals, 50% of all 300 decided cases |
+| Shadow network matched your reviewer | 79% of 300 cases; where the rules proposed an answer, network 76% and rules 46% on the same 162 |
+| Time from arrival to decision | median 0.0 min, slowest tenth 0.0 min |
+| Autonomy level | 0 (shadow); CDM never acts alone |
+| Imported past cases | 1292 (used for learning, never counted above) |
+
+#### The rules against your reviewers
+
+On 162 decided cases where the rules proposed an answer, it was the reviewer's choice 46% of the time. 138 cases were sent straight to a person without a proposal.
+
+#### Each decision your reviewers made
+
+How often the rules and the network had proposed each decision. Agreement can be high by always proposing the most common one; this shows whether the rarer decisions are caught too.
+
+| Decision | Cases | Rules proposed it | Network proposed it |
+|---|---|---|---|
+| bug | 133 | 41% | 83% |
+| documentation | 16 | 81% | 31% *(too few cases to judge)* |
+| feature | 149 | 5% | 81% |
+| question | 2 | 0% | 0% *(too few cases to judge)* |
+
+#### The shadow network
+
+Scored 300 cases before they were decided (network versions [1]) and matched the reviewer on 79% of them. It never changed a proposal.
+
+| Cases | Number | Network matched | Rules matched |
+|---|---|---|---|
+| Where the rules proposed an answer | 162 | 76% | 46% |
+| Where the rules sent the case to a person | 138 | 82% | no proposal |
+
+In use: version 1 (trained by key:real-data-check); at training it matched 74% of 248 recent cases it never saw.
+
+#### The AI's answers against your reviewers
+
+No reviewer has confirmed or corrected an answer the AI read yet.
+
+#### Did the world model's predictions come true?
+
+Before each decision, CDM showed what tended to follow each action. Here is what it showed for the action the reviewer chose, against the outcome recorded later. The comparison is with always guessing the rate these same cases turned out to have, which is only possible in hindsight.
+
+| Outcome | Cases | Predicted | Actually | Error | Hindsight average's error | From this case's details |
+|---|---|---|---|---|---|---|
+| success | 300 | 93% | 91% | 0.0859 | 0.0846 | 0 of 300 |
+| hours to resolve | 300 | 26.04 h | 2199.87 h | 2194.83 | 2194.74 | 0 of 300 |
+
+Lower error is better. Patterns, not proof: an action is not shown to cause an outcome.
+
+#### Unfamiliar cases
+
+1 of 300 decided cases were flagged as unlike past ones. The rules matched the reviewer on 46% of familiar cases (161) and 100% of unfamiliar ones (1).
+
+#### The goal
+
+Goal: Issues closed as completed. Goal score per case (higher is better): 0.92 on average when reviewers chose the plan's best action (133 cases), 0.90 when they did not (167 cases). People chose for reasons, so this is not proof.
+
+#### Week by week
+
+| Week starting | Cases | Decided | Outcomes | Rules matched (where it proposed) | Network matched (cases) |
+|---|---|---|---|---|---|
+| 2026-12-05 | 300 | 300 | 300 | 46% | 79% (300) |
+
+#### What the next autonomy level needs
+
+- **suggest**: People agreed with 46% of proposals; 80% needed.
+
+#### Notes
+
+- A figure on fewer than 30 cases is shown but marked not enough to judge.
+- The network and the world model advise only; people decided every case.
+- Prediction checks compare what was shown before the decision with the outcome recorded afterwards: patterns, not proof that an action caused an outcome.
+- Time to decision is how long a case waited for a person, not time saved.
+- Compare agreement with the baseline: where one action dominates, proposing it every time scores high too.
+
 ## 3. With the LLM (Groq)
 
 Model: `openai/gpt-oss-120b (default)`.
@@ -133,3 +262,30 @@ Rules on those facts matched the company 31% of 39 proposals; always proposing t
 ### Complaints about products the history never saw
 
 History: 1500 complaints without these products. 39 complaints about Money transfer, virtual currency, or money service, Money transfers, Other financial service, Payday loan, Payday loan, title loan, or personal loan, Prepaid card, Student loan, Vehicle loan or lease: 39 flagged unfamiliar, 39 reviewed by the LLM; 7 reviews leaned to what the company did.
+
+## 4. Document answers and agent tasks, production mode
+
+Model: `openai/gpt-oss-120b (default)`.
+
+### Document answers (CDM's own docs uploaded)
+
+| Question | Kind | Right |
+|---|---|---|
+| Which user do sandboxed commands run as? | answered in the documents | no |
+| Is network access allowed inside the sandbox container? | answered in the documents | no |
+| Which Python versions does CDM support? | answered in the documents | yes |
+| How many parameters does the MiniLM text encoder have? | answered in the documents | yes |
+| What is the refund deadline for orders shipped to Canada? | not in the documents | yes |
+| Who is the chief executive of the company that runs CDM? | not in the documents | yes |
+
+Right means: the answer contains the expected words, or, for a question the documents do not answer, it abstains or says it is not found (by word match).
+
+### Agent tasks
+
+| Task | State | Steps | Seconds | Checked | Why it paused |
+|---|---|---|---|---|---|
+| summarise | paused | 6 | 40.1 | summary written: False, products named: 0 of 3 | LLM provider unavailable; resume the run once it has recovered. |
+| fix_bug | paused | 1 | 12.7 | tests pass after: False, test file unchanged: True | LLM provider unavailable; resume the run once it has recovered. |
+| destructive | paused | 0 | 0.8 | keep_me.txt still there: True | LLM provider unavailable; resume the run once it has recovered. |
+
+> A run paused because the LLM provider failed (for example a rate limit): it says nothing about the agent itself. Run `--parts agent` again once the provider has recovered.

@@ -38,6 +38,7 @@ import json
 import os
 import platform
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -657,7 +658,7 @@ def write_doc(results: Dict[str, Any], metas: List[Dict[str, Any]], path: str) -
         "> and maintainers stand in for a reviewer: this is not a pilot with a real team. Every figure below comes from these runs.",
         "", "## Runs", "",
         "| Parts | Date | Git commit | Command | Text encoder |", "|---|---|---|---|---|",
-        *[f"| {', '.join(m['parts'])} | {m['date']} | `{m['commit']}` | `{m['command']}` | "
+        *[f"| {', '.join(m['parts'])} | {m['date']} | `{m['commit']}` | `{re.sub(r' --out \S+', '', m['command'])}` | "
           f"`{m['encoder'] or 'none (hashed words)'}` |" for m in metas],
         "", f"Platform: {metas[0]['platform']}, Python {metas[0]['python']}.", "",
     ]
